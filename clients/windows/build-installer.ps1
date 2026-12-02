@@ -8,7 +8,7 @@ $taskRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (-not $SourceDirectory) { $SourceDirectory = Join-Path $taskRoot 'artifacts/windows/Netlane' }
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $taskRoot 'artifacts' }
 $taskSource = (Resolve-Path -LiteralPath $SourceDirectory).Path
-$taskRequired = @('Netlane.exe', 'Netlane.exe.config', 'engine/trusttunnel_client.exe', 'engine/wintun.dll', 'licenses/LICENSE.txt', 'licenses/WINTUN_LICENSE.txt', 'licenses/FLAG_ICONS_LICENSE.txt')
+$taskRequired = @('Netlane.exe', 'Netlane.exe.config', 'engine/trusttunnel_client.exe', 'engine/wintun.dll', 'licenses/LICENSE.txt', 'licenses/WINTUN_LICENSE.txt', 'licenses/FLAG_ICONS_LICENSE.txt', 'licenses/HAIRLINE_ICONS_LICENSE.txt')
 foreach ($taskFile in $taskRequired) {
     if (-not (Test-Path -LiteralPath (Join-Path $taskSource $taskFile) -PathType Leaf)) { throw "Missing installer payload: $taskFile" }
 }

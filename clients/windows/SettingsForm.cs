@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -285,7 +286,7 @@ namespace Netlane {
             if (selected || Hover) using (GraphicsPath path = Shapes.Round(box, Theme.Px(g, 9))) using (Brush fill = new SolidBrush(selected ? Theme.AccentSoft : Theme.Card)) g.FillPath(fill, path);
             int textLeft = box.X + (int)Theme.Px(g, 12);
             if (Glyph != null) {
-                float size = Theme.Px(g, 18);
+                float size = Theme.Px(g, 20);
                 NavGlyphs.Draw(g, Glyph, new RectangleF(textLeft, box.Y + (box.Height - size) / 2f, size, size), selected ? Theme.Accent : Hover ? Theme.Muted : Theme.Faint);
                 textLeft += (int)(size + Theme.Px(g, 10));
             }
@@ -293,9 +294,34 @@ namespace Netlane {
             if (ShowFocus) using (Pen focus = new Pen(Theme.Accent)) using (GraphicsPath path = Shapes.Round(box, Theme.Px(g, 9))) g.DrawPath(focus, path);
         }
     }
-    // Line icons of the navigation, drawn on an 18 × 18 grid so they stay sharp at any DPI.
     internal static class NavGlyphs {
+        static readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>();
+
+        static Bitmap Load(string id) {
+            Bitmap icon;
+            if (icons.TryGetValue(id, out icon)) return icon;
+            string name = id == "connection" ? "settings" : id;
+            using (var stream = typeof(NavGlyphs).Assembly.GetManifestResourceStream("navigation." + name + ".png"))
+                if (stream != null)
+                    using (var source = new Bitmap(stream)) icon = new Bitmap(source);
+            icons[id] = icon;
+            return icon;
+        }
+
         internal static void Draw(Graphics g, string id, RectangleF box, Color color) {
+            Bitmap icon = Load(id);
+            if (icon != null) {
+                using (var tint = new ImageAttributes()) {
+                    tint.SetColorMatrix(new ColorMatrix {
+                        Matrix00 = 0, Matrix11 = 0, Matrix22 = 0, Matrix33 = color.A / 255f,
+                        Matrix40 = color.R / 255f, Matrix41 = color.G / 255f, Matrix42 = color.B / 255f
+                    });
+                    g.DrawImage(icon, new[] {
+                        new PointF(box.Left, box.Top), new PointF(box.Right, box.Top), new PointF(box.Left, box.Bottom)
+                    }, new RectangleF(0, 0, icon.Width, icon.Height), GraphicsUnit.Pixel, tint);
+                }
+                return;
+            }
             float u = box.Width / 18f, x0 = box.X, y0 = box.Y;
             Func<float, float, PointF> P = (x, y) => new PointF(x0 + x * u, y0 + y * u);
             GraphicsState saved = g.Save(); g.SmoothingMode = SmoothingMode.AntiAlias;

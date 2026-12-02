@@ -1,0 +1,1 @@
+- В боковом меню Netlane появились иконки Hairline Solid.
