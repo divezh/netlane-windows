@@ -286,9 +286,11 @@ namespace Netlane {
             if (selected || Hover) using (GraphicsPath path = Shapes.Round(box, Theme.Px(g, 9))) using (Brush fill = new SolidBrush(selected ? Theme.AccentSoft : Theme.Card)) g.FillPath(fill, path);
             int textLeft = box.X + (int)Theme.Px(g, 12);
             if (Glyph != null) {
-                float size = Theme.Px(g, 20);
-                NavGlyphs.Draw(g, Glyph, new RectangleF(textLeft, box.Y + (box.Height - size) / 2f, size, size), selected ? Theme.Accent : Hover ? Theme.Muted : Theme.Faint);
-                textLeft += (int)(size + Theme.Px(g, 10));
+                float slot = Theme.Px(g, 20), size = (float)Math.Round(Theme.Px(g, 16));
+                float x = (float)Math.Round(textLeft + (slot - size) / 2f);
+                float y = (float)Math.Round(box.Y + (box.Height - size) / 2f);
+                NavGlyphs.Draw(g, Glyph, new RectangleF(x, y, size, size), selected ? Theme.Accent : Theme.Muted, selected);
+                textLeft += (int)(slot + Theme.Px(g, 10));
             }
             TextRenderer.DrawText(g, Text, Font, new Rectangle(textLeft, box.Y, box.Right - textLeft, box.Height), selected ? Theme.Ink : Theme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (ShowFocus) using (Pen focus = new Pen(Theme.Accent)) using (GraphicsPath path = Shapes.Round(box, Theme.Px(g, 9))) g.DrawPath(focus, path);
@@ -297,29 +299,35 @@ namespace Netlane {
     internal static class NavGlyphs {
         static readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>();
 
-        static Bitmap Load(string id) {
+        static Bitmap Load(string id, bool selected) {
             Bitmap icon;
-            if (icons.TryGetValue(id, out icon)) return icon;
             string name = id == "connection" ? "settings" : id;
-            using (var stream = typeof(NavGlyphs).Assembly.GetManifestResourceStream("navigation." + name + ".png"))
+            string resource = "navigation." + name + (selected ? "" : "-outline") + ".png";
+            if (icons.TryGetValue(resource, out icon)) return icon;
+            using (var stream = typeof(NavGlyphs).Assembly.GetManifestResourceStream(resource))
                 if (stream != null)
                     using (var source = new Bitmap(stream)) icon = new Bitmap(source);
-            icons[id] = icon;
+            icons[resource] = icon;
             return icon;
         }
 
-        internal static void Draw(Graphics g, string id, RectangleF box, Color color) {
-            Bitmap icon = Load(id);
+        internal static void Draw(Graphics g, string id, RectangleF box, Color color, bool selected) {
+            Bitmap icon = Load(id, selected);
             if (icon != null) {
-                using (var tint = new ImageAttributes()) {
-                    tint.SetColorMatrix(new ColorMatrix {
-                        Matrix00 = 0, Matrix11 = 0, Matrix22 = 0, Matrix33 = color.A / 255f,
-                        Matrix40 = color.R / 255f, Matrix41 = color.G / 255f, Matrix42 = color.B / 255f
-                    });
-                    g.DrawImage(icon, new[] {
-                        new PointF(box.Left, box.Top), new PointF(box.Right, box.Top), new PointF(box.Left, box.Bottom)
-                    }, new RectangleF(0, 0, icon.Width, icon.Height), GraphicsUnit.Pixel, tint);
-                }
+                GraphicsState imageState = g.Save();
+                try {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    using (var tint = new ImageAttributes()) {
+                        tint.SetColorMatrix(new ColorMatrix {
+                            Matrix00 = 0, Matrix11 = 0, Matrix22 = 0, Matrix33 = color.A / 255f,
+                            Matrix40 = color.R / 255f, Matrix41 = color.G / 255f, Matrix42 = color.B / 255f
+                        });
+                        g.DrawImage(icon, new[] {
+                            new PointF(box.Left, box.Top), new PointF(box.Right, box.Top), new PointF(box.Left, box.Bottom)
+                        }, new RectangleF(0, 0, icon.Width, icon.Height), GraphicsUnit.Pixel, tint);
+                    }
+                } finally { g.Restore(imageState); }
                 return;
             }
             float u = box.Width / 18f, x0 = box.X, y0 = box.Y;
