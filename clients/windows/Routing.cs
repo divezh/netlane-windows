@@ -70,8 +70,11 @@ namespace Netlane {
         }
         public Routing Copy() { return new JavaScriptSerializer().Deserialize<Routing>(new JavaScriptSerializer().Serialize(this)); }
         public string Summary { get { return Destinations.Count == 0 && Applications.Count == 0 ? (Mode == "general" ? "Весь трафик через VPN" : "Весь трафик напрямую") : "Адреса: " + Destinations.Count + " · Приложения: " + Applications.Count; } }
-        public string EngineConfig() {
-            Validate(); JavaScriptSerializer json = new JavaScriptSerializer();
+        public string EngineConfig() { return EngineConfig(true); }
+        // limits: false for a session routing that carries the panel's routes on top of the rule set,
+        // which may hold more than a rule set alone.
+        internal string EngineConfig(bool limits) {
+            if (limits) Validate(); JavaScriptSerializer json = new JavaScriptSerializer();
             string text = "vpn_mode = " + json.Serialize(Mode) + "\nexclusions = [" + String.Join(", ", Destinations.Select(d => json.Serialize(d))) + "]\n";
             foreach (AppRule app in Applications) text += "[[application_rules]]\n" + (app.Name != null
                 ? "process_name = " + json.Serialize(app.Name)

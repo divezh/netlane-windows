@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.IO;
@@ -124,11 +127,14 @@ namespace Netlane {
     }
     internal static class Worker {
         const string SessionConfigName = "session.toml";
+        const int MaxRequest = 512 * 1024;
 
-        internal static ProcessStartInfo CreateEngineStartInfo(string sessionDirectory) {
+        internal static ProcessStartInfo CreateEngineStartInfo(string sessionDirectory) { return CreateEngineStartInfo(sessionDirectory, SessionConfigName); }
+        internal static ProcessStartInfo CreateEngineStartInfo(string sessionDirectory, string configName) {
             // Windows passes the working directory as Unicode. The engine's narrow argv
             // only needs the ASCII filename, even when the user's temp path contains Unicode.
-            return new ProcessStartInfo(EngineSpec.Executable, "--config " + SessionConfigName) {
+            if (!Regex.IsMatch(configName, @"\A[a-z0-9-]+\.toml\z")) throw new ArgumentException("config name");
+            return new ProcessStartInfo(EngineSpec.Executable, "--config " + configName) {
                 WorkingDirectory = sessionDirectory,
                 UseShellExecute = false,
                 CreateNoWindow = false,
@@ -156,6 +162,7 @@ namespace Netlane {
             if (match.Success && Int32.TryParse(match.Groups[1].Value, out milliseconds) && milliseconds > 0) return Math.Max(1, milliseconds / 1000);
             return 5;
         }
+        static bool Exited(Process process) { try { return process.HasExited; } catch (InvalidOperationException) { return true; } }
         internal static int Run(string name, int parentId) {
             if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"\ANetlane-[0-9a-f]{32}\z")) return 2;
             Native.FreeConsole();
@@ -163,6 +170,8 @@ namespace Netlane {
             Native.ShowWindow(Native.GetConsoleWindow(), 0);
             string directory = null;
             Process engine = null;
+            List<Process> viaEngines = new List<Process>();
+            List<string> viaConfigs = new List<string>();
             bool started = false;
             bool signaled = false;
             // The verified engine files stay open without write or delete sharing until the engine
@@ -183,8 +192,9 @@ namespace Netlane {
                         output = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
                         StreamReader input = new StreamReader(pipe, Encoding.UTF8, false, 4096, true);
                         Task<string> requestLine = input.ReadLineAsync();
-                        if (!requestLine.Wait(10000) || requestLine.Result == null || requestLine.Result.Length > 32768) return 2;
-                        StartRequest request = new JavaScriptSerializer { MaxJsonLength = 32768 }.Deserialize<StartRequest>(requestLine.Result);
+                        // Server routes may carry up to 10 × 256 sites, hence the room above a single profile.
+                        if (!requestLine.Wait(10000) || requestLine.Result == null || requestLine.Result.Length > MaxRequest) return 2;
+                        StartRequest request = new JavaScriptSerializer { MaxJsonLength = MaxRequest }.Deserialize<StartRequest>(requestLine.Result);
                         if (request == null || request.Profile == null) return 2;
                         request.Profile.Validate();
                         EngineLog.Start("connect protocol=" + request.Profile.Protocol + " socks=" + request.SocksPort + " admin=" + Native.IsAdmin() + " engine=" + EngineSpec.Version);
@@ -206,20 +216,52 @@ namespace Netlane {
                             if (request.Profile.KillSwitch) EngineLog.Write("coexist: Kill Switch is off for this session, it would block " + coexist.Names);
                             send("OTHER_VPN:" + (coexist.Names.Length > 120 ? coexist.Names.Substring(0, 120) : coexist.Names) + (request.Profile.KillSwitch ? ":killswitch" : ""));
                         }
-                        string configText = request.Profile.EngineConfig(request.SocksPort, coexist);
+                        // Panel server routes: one more engine per route server, a SOCKS5 proxy on the loopback
+                        // that the main engine hands those sites and programs to. Their endpoints stay out of
+                        // the main tunnel, or their tunnels would run inside it.
+                        SessionRoutes routes = request.Profile.Routes ?? new SessionRoutes();
+                        List<string> viaEndpoints = new List<string>();
+                        for (int i = 0; i < routes.Via.Count; i++) {
+                            ViaRoute via = routes.Via[i];
+                            via.Prepare(ViaRoute.FreeLoopbackPort());
+                            List<IPAddress> addresses = RouteException.EndpointAddresses(via.Server);
+                            viaEndpoints.AddRange(addresses.Select(a => a.ToString()));
+                            string viaName = "via-" + i + ".toml";
+                            string viaText = via.EngineConfig();
+                            File.WriteAllText(Path.Combine(directory, viaName), viaText, new UTF8Encoding(false));
+                            viaConfigs.Add(Path.Combine(directory, viaName));
+                            EngineLog.Write("route " + i + " «" + via.Name + "»: " + via.Destinations.Count + " sites, " + via.Applications.Count + " programs, endpoint " + (addresses.Count == 0 ? "unresolved" : String.Join(" ", addresses)) + "\n" + EngineLog.Mask(viaText));
+                        }
+                        string configText = request.Profile.EngineConfig(request.SocksPort, coexist, viaEndpoints.Distinct());
                         File.WriteAllText(config, configText, new UTF8Encoding(false));
                         EngineLog.Write("session.toml (password masked):\n" + EngineLog.Mask(configText));
                         // The session must be able to reach its endpoint even when another VPN owns
                         // the default route; the exception is removed when the engine exits.
                         if (request.SocksPort == 0) {
-                            RouteException.Add(request.Profile);
+                            Profile[] routed = new[] { request.Profile }.Concat(routes.Via.Select(v => v.Server)).ToArray();
+                            RouteException.Add(routed);
                             LocalDomains.Apply(request.Profile.LocalDomains, coexist.DnsServers);
-                            Profile routed = request.Profile;
                             // Address changes come in bursts (our own adapter, Wi-Fi reconnects): act once they settle.
                             routeRefresh = new System.Threading.Timer(delegate { try { RouteException.Refresh(routed); } catch (Exception error) { EngineLog.Write("route: refresh failed: " + error.Message); } });
                             System.Threading.Timer refresh = routeRefresh;
                             addressChanged = delegate { try { refresh.Change(2000, System.Threading.Timeout.Infinite); } catch (ObjectDisposedException) { } };
                             NetworkChange.NetworkAddressChanged += addressChanged;
+                        }
+                        // The worker ignores the console stop signal from here on; it is meant for the engines.
+                        Native.SetConsoleCtrlHandler(IntPtr.Zero, true);
+                        for (int i = 0; i < routes.Via.Count; i++) {
+                            int index = i;
+                            Process second = new Process { StartInfo = CreateEngineStartInfo(directory, Path.GetFileName(viaConfigs[i])) };
+                            DataReceivedEventHandler watch = delegate(object sender, DataReceivedEventArgs args) {
+                                if (args.Data == null) return;
+                                EngineLog.Write("route " + index + ": " + args.Data);
+                                // The main session keeps running: only this route's sites wait for their server.
+                                if (args.Data.Contains("Successfully connected to endpoint")) send("ROUTE_CONNECTED:" + index);
+                                else if (IsAccessDenied(args.Data) || IsEngineFailure(args.Data)) send("ROUTE_ERROR:" + index);
+                            };
+                            second.OutputDataReceived += watch; second.ErrorDataReceived += watch;
+                            second.Start(); viaEngines.Add(second);
+                            second.BeginOutputReadLine(); second.BeginErrorReadLine();
                         }
                         engine = new Process { StartInfo = CreateEngineStartInfo(directory) };
                         DataReceivedEventHandler observe = delegate(object sender, DataReceivedEventArgs args) {
@@ -267,8 +309,24 @@ namespace Netlane {
                         if (!signaled) Native.GenerateConsoleCtrlEvent(0, 0);
                         while (!engine.WaitForExit(1000)) send("STOP_FAILED");
                     }
-                    if (!started || engine.HasExited) {
-                        if (directory != null) { try { File.Delete(Path.Combine(directory, SessionConfigName)); Directory.Delete(directory); } catch (IOException) {} }
+                    // Route engines share the console: the stop signal reached them too. One that
+                    // outlived the main engine (it exited on its own) is signalled, then ended.
+                    bool routesDone = true;
+                    if (viaEngines.Any(p => !Exited(p))) {
+                        if (!signaled || !started || engine.HasExited) Native.GenerateConsoleCtrlEvent(0, 0);
+                        foreach (Process second in viaEngines) {
+                            try { if (!second.WaitForExit(8000)) { EngineLog.Write("route engine did not stop, ending it"); second.Kill(); second.WaitForExit(5000); } }
+                            catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { routesDone = false; }
+                        }
+                    }
+                    foreach (Process second in viaEngines) { if (!Exited(second)) routesDone = false; second.Dispose(); }
+                    if ((!started || engine.HasExited) && routesDone) {
+                        if (directory != null) {
+                            try {
+                                foreach (string viaConfig in viaConfigs) File.Delete(viaConfig);
+                                File.Delete(Path.Combine(directory, SessionConfigName)); Directory.Delete(directory);
+                            } catch (IOException) {}
+                        }
                     }
                     if (engine != null) engine.Dispose();
                     if (engineFiles != null) engineFiles.Dispose();

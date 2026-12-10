@@ -23,6 +23,8 @@ namespace Netlane {
         public List<string> ManagedDns { get; set; }
         // Networks the panel keeps out of the tunnel (client_settings.bypass_networks).
         public List<string> ManagedBypass { get; set; }
+        // Sites and programs the panel sends through a particular server (client_settings.server_routes).
+        public List<ServerRoute> ManagedRoutes { get; set; }
         public long SettingsRevision { get; set; }
         // The feed may advertise a newer client: version, download page and short notes.
         public string LatestClientVersion { get; set; }
@@ -44,6 +46,7 @@ namespace Netlane {
             if (!LooksLikeUrl(Url) || Url.Length > 2048) throw new FormatException("Адрес подписки должен начинаться с https:// и вести на /sub/.");
             ManagedDns = ManagedDns == null ? null : DnsSettings.Normalize(ManagedDns);
             ManagedBypass = Coexistence.NormalizeBypass(ManagedBypass);
+            try { ManagedRoutes = ServerRoute.Normalize(ManagedRoutes); } catch (FormatException) { ManagedRoutes = new List<ServerRoute>(); }
             if (UpdateHours < 1 || UpdateHours > 24) UpdateHours = DefaultHours;
             if (Name != null && (Name.Length > 64 || Name.Any(Char.IsControl))) Name = null;
             Version offered;
@@ -75,6 +78,7 @@ namespace Netlane {
         internal List<RuleSet> RuleSets = new List<RuleSet>();
         internal List<string> Dns;
         internal List<string> Bypass = new List<string>();
+        internal List<ServerRoute> Routes = new List<ServerRoute>();
         internal long SettingsRevision;
         internal string ClientVersion, ClientUrl, ClientNotes;
         // Null when the panel is older than 0.5.18 and sends no account block.
@@ -166,6 +170,13 @@ namespace Netlane {
                     try { feed.Bypass = Coexistence.NormalizeBypass(entries.Cast<string>()); }
                     catch (FormatException) { throw Broken("неверные сети мимо Netlane"); }
                 }
+                object routes;
+                if (config.TryGetValue("server_routes",out routes) && routes != null) {
+                    object[] entries = routes as object[];
+                    if (entries == null) throw Broken("неверные маршруты через серверы");
+                    try { feed.Routes = ServerRoute.Normalize(entries.Select(RouteOf)); }
+                    catch (FormatException) { throw Broken("неверные маршруты через серверы"); }
+                }
                 HashSet<string> setIds = new HashSet<string>(), names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (object raw in (object[])sets) {
                     Dictionary<string,object> entry = raw as Dictionary<string,object>;
@@ -187,6 +198,19 @@ namespace Netlane {
                 }
             }
             return feed;
+        }
+        static ServerRoute RouteOf(object raw) {
+            Dictionary<string, object> entry = raw as Dictionary<string, object>;
+            if (entry == null) throw new FormatException();
+            return new ServerRoute { Server = Text(entry, "server"), Destinations = Strings(entry, "destinations"), Applications = Strings(entry, "applications") };
+        }
+        // A missing or null list is empty; anything but an array of strings is an error.
+        static List<string> Strings(Dictionary<string, object> map, string key) {
+            object value;
+            if (!map.TryGetValue(key, out value) || value == null) return new List<string>();
+            object[] items = value as object[];
+            if (items == null || items.Any(x => !(x is string))) throw new FormatException();
+            return items.Cast<string>().ToList();
         }
         static string Text(Dictionary<string, object> map, string key) { object value; return map.TryGetValue(key, out value) ? value as string : null; }
         static FormatException Broken(string why) { return new FormatException("Подписка повреждена: " + why + "."); }
@@ -270,6 +294,7 @@ namespace Netlane {
             result.SettingsChanged = sub.SettingsRevision != feed.SettingsRevision ||
                 json.Serialize(sub.ManagedDns) != json.Serialize(feed.Dns) ||
                 json.Serialize(sub.ManagedBypass ?? new List<string>()) != json.Serialize(feed.Bypass) ||
+                json.Serialize(sub.ManagedRoutes ?? new List<ServerRoute>()) != json.Serialize(feed.Routes) ||
                 json.Serialize(oldSets.OrderBy(r=>r.RemoteId).Select(r=>new {r.RemoteId,r.Name,r.Routing}).ToArray()) !=
                 json.Serialize(feed.RuleSets.OrderBy(r=>r.RemoteId).Select(r=>new {r.RemoteId,r.Name,r.Routing}).ToArray());
             foreach (RuleSet incoming in feed.RuleSets) {
@@ -287,6 +312,7 @@ namespace Netlane {
             RuleSets.RemoveAll(r=>r.SubscriptionId == subscriptionId && feed.RuleSets.All(f=>f.RemoteId != r.RemoteId));
             sub.ManagedDns = feed.Dns == null ? null : new List<string>(feed.Dns);
             sub.ManagedBypass = new List<string>(feed.Bypass);
+            sub.ManagedRoutes = feed.Routes.Select(r => new ServerRoute { Server = r.Server, Destinations = new List<string>(r.Destinations), Applications = new List<string>(r.Applications) }).ToList();
             sub.SettingsRevision = feed.SettingsRevision;
             sub.LatestClientVersion = feed.ClientVersion;
             sub.ClientDownloadUrl = feed.ClientUrl;

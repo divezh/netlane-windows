@@ -189,8 +189,33 @@ namespace Netlane {
             profile.BypassNetworks = source != null && source.ManagedBypass != null ? new List<string>(source.ManagedBypass) : new List<string>();
             profile.KillSwitch = KillSwitch;
             profile.AntiDpi = AntiDpi;
+            profile.Routes = SessionRoutes(server, source);
             profile.Validate();
             return profile;
+        }
+
+        // The panel's routes for a session on this server: its own route joins the main tunnel, the
+        // others get a second tunnel to their server. A route to a server that is not in the list
+        // (off line, or out of the user's group) is skipped: its traffic follows the rule set.
+        SessionRoutes SessionRoutes(Server server, Subscription source) {
+            SessionRoutes result = new SessionRoutes();
+            if (source == null || source.ManagedRoutes == null || server.RemoteId == null) return result;
+            // Programs and second tunnels need the extended engine; the plain build keeps the sites only.
+            bool extended = EngineSpec.SupportsApplications && EngineSpec.SupportsApplicationNames;
+            foreach (ServerRoute route in source.ManagedRoutes) {
+                if (route.Server == server.RemoteId) {
+                    result.VpnDestinations.AddRange(route.Destinations);
+                    if (extended) result.VpnApplications.AddRange(route.Applications);
+                    continue;
+                }
+                if (!extended) continue;
+                Server target = Servers.FirstOrDefault(s => s.SubscriptionId == source.Id && s.RemoteId == route.Server && !s.Orphaned);
+                if (target == null) continue;
+                Profile endpoint = target.ToProfile();
+                endpoint.AntiDpi = AntiDpi;
+                result.Via.Add(new ViaRoute { Name = target.Name, Server = endpoint, Destinations = new List<string>(route.Destinations), Applications = new List<string>(route.Applications) });
+            }
+            return result;
         }
 
         void Raise() { Action handler = Changed; if (handler != null) handler(); }
