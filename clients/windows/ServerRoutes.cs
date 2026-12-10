@@ -143,4 +143,33 @@ namespace Netlane {
             route.Validate();
         }
     }
+
+    // A route engine's health for the user: errors report at once; a server that dropped away (the
+    // engine waits for recovery without an error line, as on a reboot) reports when it is not back
+    // within the grace period, so that a short blip does not raise a notice.
+    sealed class RouteWatch : IDisposable {
+        internal const int GraceMilliseconds = 10000;
+        readonly int index;
+        readonly Action<string> send;
+        readonly int grace;
+        readonly object gate = new object();
+        System.Threading.Timer pending;
+        internal RouteWatch(int index, Action<string> send, int grace = GraceMilliseconds) { this.index = index; this.send = send; this.grace = grace; }
+
+        internal void Line(string line) {
+            if (line.Contains("Successfully connected to endpoint")) { Cancel(); send("ROUTE_CONNECTED:" + index); }
+            else if (line.Contains("Waiting recovery:")) {
+                lock (gate) {
+                    if (pending != null) return;
+                    pending = new System.Threading.Timer(delegate {
+                        lock (gate) { if (pending == null) return; pending.Dispose(); pending = null; }
+                        send("ROUTE_ERROR:" + index);
+                    }, null, grace, System.Threading.Timeout.Infinite);
+                }
+            }
+            else if (Worker.IsAccessDenied(line) || Worker.IsEngineFailure(line)) send("ROUTE_ERROR:" + index);
+        }
+        void Cancel() { lock (gate) { if (pending != null) { pending.Dispose(); pending = null; } } }
+        public void Dispose() { Cancel(); }
+    }
 }

@@ -171,6 +171,7 @@ namespace Netlane {
             string directory = null;
             Process engine = null;
             List<Process> viaEngines = new List<Process>();
+            List<RouteWatch> routeWatches = new List<RouteWatch>();
             List<string> viaConfigs = new List<string>();
             bool started = false;
             bool signaled = false;
@@ -252,12 +253,13 @@ namespace Netlane {
                         for (int i = 0; i < routes.Via.Count; i++) {
                             int index = i;
                             Process second = new Process { StartInfo = CreateEngineStartInfo(directory, Path.GetFileName(viaConfigs[i])) };
+                            // The main session keeps running: only this route's sites wait for their server.
+                            RouteWatch health = new RouteWatch(index, send);
+                            routeWatches.Add(health);
                             DataReceivedEventHandler watch = delegate(object sender, DataReceivedEventArgs args) {
                                 if (args.Data == null) return;
                                 EngineLog.Write("route " + index + ": " + args.Data);
-                                // The main session keeps running: only this route's sites wait for their server.
-                                if (args.Data.Contains("Successfully connected to endpoint")) send("ROUTE_CONNECTED:" + index);
-                                else if (IsAccessDenied(args.Data) || IsEngineFailure(args.Data)) send("ROUTE_ERROR:" + index);
+                                health.Line(args.Data);
                             };
                             second.OutputDataReceived += watch; second.ErrorDataReceived += watch;
                             second.Start(); viaEngines.Add(second);
@@ -309,6 +311,7 @@ namespace Netlane {
                         if (!signaled) Native.GenerateConsoleCtrlEvent(0, 0);
                         while (!engine.WaitForExit(1000)) send("STOP_FAILED");
                     }
+                    foreach (RouteWatch health in routeWatches) health.Dispose();
                     // Route engines share the console: the stop signal reached them too. One that
                     // outlived the main engine (it exited on its own) is signalled, then ended.
                     bool routesDone = true;
