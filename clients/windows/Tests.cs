@@ -328,7 +328,15 @@ namespace Netlane {
         // routing, kill switch, subscription and the footer. Error and first launch have their views.
         static void MainWindowTests() {
             using (MainForm f=new MainForm(true,null,ConnectionView.Connected)) {
-                f.Show();Application.DoEvents();List<Control> all=AllControls(f);
+                f.Show();Application.DoEvents();
+                // A route down is shown in the open window, not only as a tray balloon (which needs it hidden).
+                f.SetRoutesForTests("Москва","Польша");
+                f.RouteDown(1);Application.DoEvents();
+                Check(f.StatusNote==MainForm.RouteDownText("Польша"),"Route down: told under the status while the window is open.");
+                f.RouteDown(1);f.RouteDown(7);Check(f.StatusNote==MainForm.RouteDownText("Польша"),"Route down: once, and only for a known route.");
+                f.RouteUp(1);Check(f.StatusNote=="","Route back: the note clears.");
+                f.SetRoutesForTests();
+                Application.DoEvents();List<Control> all=AllControls(f);
                 DarkButton action=(DarkButton)all.First(c=>c is DarkButton&&c.Visible&&c.Text=="Отключиться");
                 Check(action.Kind==ButtonKind.Stop&&action.Enabled,"Connected: the action is the red «Отключиться».");
                 Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Защищено"),"Connected: «Защищено» in the page header.");
