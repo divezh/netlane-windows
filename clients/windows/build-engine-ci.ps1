@@ -1,6 +1,7 @@
 # CI build of the Netlane engine for Windows: TrustTunnel Client at the pinned commit with every patch from
 # upstream/ (0001 — application routing and kill-switch retention, 0003 — dns_all_through_vpn,
-# 0004 — direct traffic by the system routes and DNS of other VPNs).
+# 0004 — direct traffic by the system routes and DNS of other VPNs, 0006 — [[via]] targets: destinations and
+# applications handed to local SOCKS5 proxies of other engines, for the panel's routes through other servers).
 # Runs in a Visual Studio developer shell (x64). Output: research/windows-client/cmake-build-msvc-relwithdebinfo/
 # trusttunnel/trusttunnel_client.exe — the path build.ps1 takes the routed engine from.
 # Build and tests use the same upstream Makefile/presets as local builds.

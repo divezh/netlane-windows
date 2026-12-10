@@ -123,6 +123,60 @@ namespace Netlane {
             Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
             Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
         }
+        // Panel server routes: sites and programs through a chosen server of the subscription (patch 0006).
+        static void ServerRouteTests() {
+            string servers=Feed(6,new[]{"main","Main","NL",NodeLink("203.0.113.10","password-12345",null)},new[]{"node-b","Node B","DE",NodeLink("198.51.100.20","password-67890",null)});
+            Func<string,string> withRoutes=list=>servers.Substring(0,servers.Length-1)+",\"client_settings\":{\"version\":1,\"revision\":4,\"dns_servers\":null,\"rule_sets\":[],\"server_routes\":"+list+"}}";
+            string routes="[{\"server\":\"node-b\",\"destinations\":[\"*.Video.Example\",\"203.0.113.0/24\"],\"applications\":[\"Telegram.exe\"]},{\"server\":\"main\",\"destinations\":[\"bank.example\"],\"applications\":[\"Work.exe\"]}]";
+            SubscriptionFeed feed=SubscriptionFeed.Parse(withRoutes(routes));
+            Check(feed.Routes.Count==2&&feed.Routes[0].Destinations.SequenceEqual(new[]{"*.video.example","203.0.113.0/24"})&&feed.Routes[0].Applications.SequenceEqual(new[]{"Telegram.exe"}),"Server routes are read and normalized.");
+            Check(SubscriptionFeed.Parse(servers).Routes.Count==0&&SubscriptionFeed.Parse(withRoutes("null")).Routes.Count==0,"Older panels send no routes.");
+            foreach(string bad in new[]{"[{\"server\":\"node-b\"}]","[{\"server\":\"bad id\",\"destinations\":[\"a.example\"]}]","[{\"server\":\"node-b\",\"destinations\":[\"bad domain\"]}]","[{\"server\":\"node-b\",\"applications\":[\"C:\\\\x\\\\a.exe\"]}]","[{\"server\":\"node-b\",\"destinations\":[\"a.example\"]},{\"server\":\"node-b\",\"destinations\":[\"b.example\"]}]","{\"server\":\"node-b\"}"})RejectFeed(withRoutes(bad),"bad server routes "+bad);
+            ClientState state=ClientState.CreateEmpty();Subscription sub=state.AddSubscription("https://ams.example.com/abcdefghijklmnopqrstuvwxyz/sub/routes");
+            Check(state.ApplyFeed(sub.Id,feed,null).SettingsChanged,"New routes count as a settings change.");
+            Check(!state.ApplyFeed(sub.Id,SubscriptionFeed.Parse(withRoutes(routes)),null).SettingsChanged,"Same routes change nothing.");
+            state.Validate();Check(state.Subscriptions[0].ManagedRoutes.Count==2,"Stored routes survive validation.");
+            Server main=state.Servers.Single(x=>x.RemoteId=="main"),nodeB=state.Servers.Single(x=>x.RemoteId=="node-b");
+            state.SelectServer(main.Id);
+            Profile session=state.SessionProfile();
+            bool extended=EngineSpec.SupportsApplications&&EngineSpec.SupportsApplicationNames;
+            Check(session.Routes.VpnDestinations.SequenceEqual(new[]{"bank.example"}),"The connected server's own route joins the main tunnel.");
+            Check(session.Routes.Via.Count==(extended?1:0),"Another server's route is a second tunnel on the extended engine only.");
+            if(!extended){
+                Check(session.Routes.VpnApplications.Count==0,"The plain engine keeps the sites of the own route only.");
+                Check(session.EngineConfig(0).Contains("exclusions = []")&&!session.EngineConfig(0).Contains("[[via]]"),"General mode: the own route's sites stay in the tunnel, no second tunnel.");
+                return;
+            }
+            ViaRoute via=session.Routes.Via[0];
+            Check(via.Name=="Node B"&&via.Server.Address=="198.51.100.20:443"&&via.Destinations.SequenceEqual(new[]{"*.video.example","203.0.113.0/24"}),"The second tunnel goes to the route's server.");
+            RejectState(delegate{session.EngineConfig(0);});
+            via.Prepare(ViaRoute.FreeLoopbackPort());
+            Check(via.Port>=1024&&via.Username=="netlane"&&via.Password.Length>=24,"A second tunnel gets a loopback port and one-time credentials.");
+            ViaRoute other=new ViaRoute();other.Prepare(via.Port);Check(via.Password!=other.Password,"Credentials differ per session.");
+            string second=via.EngineConfig();
+            Check(second.Contains("[listener.socks]\naddress = \"127.0.0.1:"+via.Port+"\"\nusername = \"netlane\"\npassword = ")&&second.Contains("killswitch_enabled = false")&&second.Contains("addresses = [\"198.51.100.20:443\"]")&&!second.Contains("[listener.tun]"),"The route engine is a SOCKS proxy to its server: "+second);
+            string mainConfig=session.EngineConfig(0,null,new[]{"198.51.100.20"});
+            Check(mainConfig.Contains("[[via]]\nsocks = \"127.0.0.1:"+via.Port+"\"\nusername = \"netlane\"\npassword = \""+via.Password+"\"\ndestinations = [\"*.video.example\", \"203.0.113.0/24\"]\napplications = [\"Telegram.exe\"]\n"),"The main engine hands the route to the proxy: "+mainConfig);
+            Check(mainConfig.Contains("\"198.51.100.20/32\"]"),"The route server's endpoint stays out of the main tunnel.");
+            Check(mainConfig.Contains("process_name = \"Work.exe\"\naction = \"vpn\""),"The own route's programs go through the tunnel.");
+            Check(EngineLog.Mask(second).Split('\n').Where(l=>l.StartsWith("password")).All(l=>l=="password = \"***\""),"Both passwords are masked in the log.");
+            // Selective mode: the own route's sites are added; general mode: they leave the exclusions.
+            session.Routing=new Routing{Mode="selective",Destinations=new List<string>{"news.example"}};
+            Check(session.EngineConfig(0,null,null).Contains("exclusions = [\"news.example\", \"bank.example\"]"),"Selective: own route sites join the list.");
+            session.Routing=new Routing{Mode="general",Destinations=new List<string>{"bank.example","local.example"}};
+            Check(session.EngineConfig(0,null,null).Contains("exclusions = [\"local.example\"]"),"General: own route sites are no longer excluded.");
+            Check(Profile.Deserialize(session.Serialize()).Routes==null,"Routes are never stored with a profile.");
+            Check(new System.Web.Script.Serialization.JavaScriptSerializer{MaxJsonLength=1<<20}.Deserialize<StartRequest>(new System.Web.Script.Serialization.JavaScriptSerializer{MaxJsonLength=1<<20}.Serialize(new StartRequest{Profile=session})).Profile.Routes.Via[0].Destinations.Count==2,"Routes reach the worker.");
+            // On node B the roles swap.
+            state.SelectServer(nodeB.Id);
+            Profile onB=state.SessionProfile();
+            Check(onB.Routes.VpnDestinations.SequenceEqual(new[]{"*.video.example","203.0.113.0/24"})&&onB.Routes.Via.Single().Server.Address=="203.0.113.10:443"&&onB.Routes.Via[0].Destinations.SequenceEqual(new[]{"bank.example"}),"Connected to node B, main becomes the second tunnel.");
+            // A route to a server that left the feed (off line) is skipped: its sites follow the rule set.
+            string onlyMain=Feed(6,new[]{"main","Main","NL",NodeLink("203.0.113.10","password-12345",null)});
+            state.ApplyFeed(sub.Id,SubscriptionFeed.Parse(onlyMain.Substring(0,onlyMain.Length-1)+",\"client_settings\":{\"version\":1,\"revision\":4,\"dns_servers\":null,\"rule_sets\":[],\"server_routes\":"+routes+"}}"),null);
+            Check(state.SessionProfile().Routes.Via.Count==0&&state.SessionProfile().Routes.VpnDestinations.SequenceEqual(new[]{"bank.example"}),"A route to an absent server is skipped.");
+            Check(MainForm.RouteDownText("Node B").Contains("Node B"),"The user is told which route is down.");
+        }
         static bool Contains(string outer, string inner) { return Cidr.Parse(outer).Contains(Cidr.Parse(inner)); }
 
         static void DnsTests() {
@@ -1172,6 +1226,7 @@ namespace Netlane {
                 DnsTests();
                 CoexistTests();
                 ProxyModeTests();
+                ServerRouteTests();
                 StateTests();
                 SubscriptionTests();
                 SubscriptionUiTests();
