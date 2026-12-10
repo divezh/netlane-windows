@@ -39,6 +39,8 @@ namespace Netlane {
             HashSet<string> servers = new HashSet<string>();
             foreach (ServerRoute route in routes) {
                 if (route == null) throw new FormatException("Пустой маршрут через сервер.");
+                // A route may carry only programs of another system (macos_applications): nothing for Windows.
+                if ((route.Destinations == null || route.Destinations.Count == 0) && (route.Applications == null || route.Applications.Count == 0)) continue;
                 route.Validate();
                 if (!servers.Add(route.Server)) throw new FormatException("Два маршрута через один сервер.");
                 result.Add(route);
