@@ -36,6 +36,8 @@ explorer "$env:LOCALAPPDATA\Netlane"                                # настр
 powershell -ExecutionPolicy Bypass -File .\clients\windows\fix-other-vpn.ps1
 ```
 
+**Рядом с другим VPN** (L2TP в офис, WireGuard, Tailscale, Throne): при подключении Netlane находит их адаптеры и оставляет им их сети и DNS, а прямой трафик отправляет по системным маршрутам, то есть в тот VPN, если маршрут его. Kill Switch на такой сеанс не включается: он отрезал бы соседний VPN. Имена офисной сети, которые должен отвечать DNS того VPN, задайте в «Настройки → Подключение → Домены другого VPN»: `corp.local` или `corp.local=10.0.0.53`. WireGuard с `AllowedIPs = 0.0.0.0/0` сам блокирует весь трафик мимо себя — пропишите `0.0.0.0/1, 128.0.0.0/1`.
+
 Правило программы — имя файла, например `chrome.exe`, или полный путь к нему. В панели те же правила действуют и на Mac: там `Google Chrome.exe` означает процесс `Google Chrome` вместе с его Helper-процессами.
 
 **Удаление:** значок в трее → «Выход», затем «Параметры Windows → Приложения →
@@ -55,7 +57,7 @@ Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name Ne
 powershell -ExecutionPolicy Bypass -File clients\windows\build.ps1 -DownloadEngine
 ```
 
-Так собирается клиент с официальным движком, в нём не работают правила программ и DNS через VPN для всех запросов. Полный движок — TrustTunnel 1.3.0 с патчами из `clients/windows/upstream` (`0001` — правила программ и Kill Switch, `0003` — DNS через VPN). Его собирает Actions (`build-engine-ci.ps1`), а локально — `build-routed-engine.ps1` в окружении MSVC с Conan, CMake, Ninja, NASM, GNU Make и Git Bash. Для проверок также нужны Node.js с `markdownlint-cli` (`npm install -g markdownlint-cli`) и clang-format 21 (`python -m pip install 'clang-format>=21,<22'`). Скрипт запускает сборку, C++/Rust-тесты и линтеры. После этого `build.ps1` сам возьмёт собранный движок.
+Так собирается клиент с официальным движком, в нём не работают правила программ и DNS через VPN для всех запросов. Полный движок — TrustTunnel 1.3.0 с патчами из `clients/windows/upstream` (`0001` — правила программ и Kill Switch, `0003` — DNS через VPN, `0004` — работа рядом с другими VPN). Его собирает Actions (`build-engine-ci.ps1`), а локально — `build-routed-engine.ps1` в окружении MSVC с Conan, CMake, Ninja, NASM, GNU Make и Git Bash. Для проверок также нужны Node.js с `markdownlint-cli` (`npm install -g markdownlint-cli`) и clang-format 21 (`python -m pip install 'clang-format>=21,<22'`). Скрипт запускает сборку, C++/Rust-тесты и линтеры. После этого `build.ps1` сам возьмёт собранный движок.
 
 Релиз: поднять `Program.Version` и AssemblyVersion, добавить раздел в CHANGELOG, опубликовать релиз `vX.Y.Z`. Actions соберёт архив; установленные клиенты увидят его как обновление.
 
