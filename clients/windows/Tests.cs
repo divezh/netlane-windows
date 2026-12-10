@@ -123,6 +123,32 @@ namespace Netlane {
             Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
             Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
         }
+        // The wheel over a settings field: the page scrolls unless the field has lines of its own to scroll.
+        // The settings are an embedded form inside the main window, so the window that has to be active is
+        // the main one (0.9.9 checked the embedded form, which is never active, and the wheel did nothing).
+        static void SettingsWheelTests() {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+            using (Form main = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), Size = new Size(600, 400), ShowInTaskbar = false })
+            using (Form embedded = new Form { TopLevel = false, FormBorderStyle = FormBorderStyle.None, Dock = DockStyle.Fill }) {
+                Panel page = new Panel { AutoScroll = true };
+                TextBox dns = new TextBox { Multiline = true, Location = new Point(10, 10), Size = new Size(300, 80) };
+                Panel tall = new Panel { Location = new Point(0, 0), Size = new Size(10, 2000) };
+                page.Controls.Add(dns); page.Controls.Add(tall);
+                DarkScrollPage scroll = new DarkScrollPage(page) { Dock = DockStyle.Fill };
+                embedded.Controls.Add(scroll); main.Controls.Add(embedded);
+                embedded.Show(); main.Show(); Application.DoEvents();
+                Check(scroll.Wheel.Window == main, "Embedded settings answer to the main window.");
+                Check(scroll.Wheel.Owner(dns, -120) == page, "An empty DNS field leaves the wheel to the page.");
+                Check(scroll.Wheel.Owner(tall, -120) == page, "A card or label leaves the wheel to the page.");
+                Check(scroll.Wheel.Scroll(-120) && page.AutoScrollPosition.Y < 0, "The page scrolls down.");
+                Check(scroll.Wheel.Scroll(120) && page.AutoScrollPosition.Y == 0, "And back up.");
+                dns.Text = String.Join("\r\n", Enumerable.Range(1, 40).Select(i => "line " + i)); Application.DoEvents();
+                Check(scroll.Wheel.Owner(dns, -120) == dns, "A field with more lines than it shows scrolls itself.");
+                Check(scroll.Wheel.Owner(dns, 120) == page, "At its top, a field passes upward turns to the page.");
+                main.Close();
+            }
+        }
+
         // The worker stops engines with Ctrl+C on its console and must survive its own signal. 0.9.7–0.9.8
         // made itself immune with SetConsoleCtrlHandler(NULL, TRUE) before starting the engines: that flag is
         // inherited, so no engine stopped and disconnect and updates hung. A child started after the worker's
@@ -1274,6 +1300,7 @@ namespace Netlane {
                 ProxyModeTests();
                 ServerRouteTests();
                 ConsoleStopTests();
+                SettingsWheelTests();
                 StateTests();
                 SubscriptionTests();
                 SubscriptionUiTests();

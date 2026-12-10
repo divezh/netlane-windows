@@ -98,6 +98,7 @@ namespace Netlane {
         }
 
         readonly WheelRouter wheel;
+        internal WheelRouter Wheel { get { return wheel; } }
         protected override void Dispose(bool disposing) {
             if (disposing) Application.RemoveMessageFilter(wheel);
             base.Dispose(disposing);
@@ -107,7 +108,7 @@ namespace Netlane {
         // with the focus kept the wheel and the page would not scroll. The wheel now goes to what is under
         // the cursor; if that cannot scroll itself (a field with nothing to scroll, a card, a label), it
         // scrolls the page.
-        sealed class WheelRouter : IMessageFilter {
+        internal sealed class WheelRouter : IMessageFilter {
             const int WM_MOUSEWHEEL = 0x020A;
             readonly Panel page;
             readonly Control rail;
@@ -117,18 +118,32 @@ namespace Netlane {
                 if (message.Msg != WM_MOUSEWHEEL || page.IsDisposed || !page.IsHandleCreated || !page.Visible) return false;
                 long l = message.LParam.ToInt64();
                 Point cursor = new Point((short)(l & 0xffff), (short)((l >> 16) & 0xffff));
-                Form form = page.FindForm();
-                if (form == null || Form.ActiveForm != form || !page.RectangleToScreen(page.ClientRectangle).Contains(cursor)) return false;
-                Control hovered = Control.FromChildHandle(WindowFromPoint(cursor));
-                if (hovered == null || !(hovered == page || page.Contains(hovered))) return false;
+                // The settings sit in the main window as an embedded form: what must be active is the window
+                // they are in, not the embedded form (0.9.9 compared with the latter and never scrolled).
+                if (Form.ActiveForm == null || Form.ActiveForm != Window) return false;
                 int delta = (short)((message.WParam.ToInt64() >> 16) & 0xffff);
-                for (Control control = hovered; control != null && control != page; control = control.Parent) {
-                    if (ScrollsItself(control, delta)) {
-                        if (control.Handle != message.HWnd) SendMessage(control.Handle, WM_MOUSEWHEEL, message.WParam, message.LParam);
-                        else return false;
-                        return true;
-                    }
-                }
+                Control hovered = Control.FromChildHandle(WindowFromPoint(cursor));
+                Control self = Owner(hovered, delta);
+                if (self == null) return false;
+                if (self == page) return Scroll(delta);
+                if (self.Handle == message.HWnd) return false;
+                SendMessage(self.Handle, WM_MOUSEWHEEL, message.WParam, message.LParam);
+                return true;
+            }
+
+            /// The window the page is shown in.
+            internal Form Window { get { return page.TopLevelControl as Form; } }
+
+            /// Who takes a wheel turn over `hovered`: a control inside the page that scrolls itself, the
+            /// page, or nobody (null: not over this page).
+            internal Control Owner(Control hovered, int delta) {
+                if (hovered == null || page.IsDisposed || !page.Visible || !(hovered == page || page.Contains(hovered))) return null;
+                for (Control control = hovered; control != null && control != page; control = control.Parent)
+                    if (ScrollsItself(control, delta)) return control;
+                return page;
+            }
+
+            internal bool Scroll(int delta) {
                 if (!page.VerticalScroll.Visible) return true;
                 int lines = SystemInformation.MouseWheelScrollLines;
                 int step = lines < 0 ? page.ClientSize.Height : Math.Max(1, lines) * Math.Max(12, page.Font.Height);
