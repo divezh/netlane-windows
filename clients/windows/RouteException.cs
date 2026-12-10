@@ -22,6 +22,7 @@ namespace Netlane {
         const string HostMask = "255.255.255.255";
 
         static readonly List<string> Installed = new List<string>();
+        static readonly object Gate = new object();
 
         // IPv4 addresses of the endpoint, without duplicates and without loopback.
         internal static List<IPAddress> Resolve(string hostname) {
@@ -39,6 +40,23 @@ namespace Netlane {
                 EngineLog.Write("route: cannot resolve " + hostname + ": " + error.Message);
             }
             return addresses;
+        }
+
+        // The addresses the engine really dials: the profile's "addresses" entry (host:port), not the
+        // hostname, which only names the TLS certificate. An IP needs no lookup; a name is resolved by
+        // the system, which another VPN or the provider may answer differently.
+        internal static List<IPAddress> EndpointAddresses(Profile profile) {
+            if (profile == null || String.IsNullOrEmpty(profile.Address)) return new List<IPAddress>();
+            string host = profile.Address;
+            int colon = host.LastIndexOf(':');
+            if (colon > 0 && host.IndexOf(':') == colon) host = host.Substring(0, colon);
+            IPAddress literal;
+            if (IPAddress.TryParse(host, out literal)) {
+                List<IPAddress> single = new List<IPAddress>();
+                if (literal.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(literal) && !literal.Equals(IPAddress.Any)) single.Add(literal);
+                return single;
+            }
+            return Resolve(host);
         }
 
         // The physical adapter that carries the real internet: an Ethernet or Wi-Fi link, up,
@@ -104,6 +122,27 @@ namespace Netlane {
         // Returns the addresses that received a route. An empty list means nothing was needed
         // or nothing could be done, and the session simply runs the way it did before.
         internal static List<string> Add(Profile profile) {
+            lock (Gate) return AddLocked(profile);
+        }
+
+        // Wi-Fi changed or the other VPN came up or went down: the gateway or the need for the
+        // route may have changed, so it is rebuilt.
+        // Routes that are still right stay untouched: deleting one, even for a moment, would send
+        // the engine's packets into the other VPN.
+        internal static void Refresh(Profile profile) {
+            lock (Gate) {
+                NetworkInterface adapter = PhysicalAdapter();
+                IPAddress gateway = adapter == null ? null : IPv4Gateway(adapter);
+                string current = adapter == null || gateway == null ? null : gateway + "|" + adapter.GetIPProperties().GetIPv4Properties().Index;
+                if (Installed.Count > 0 && current == installedVia) return;
+                ClearLocked();
+                AddLocked(profile);
+            }
+        }
+
+        static string installedVia;
+
+        static List<string> AddLocked(Profile profile) {
             List<string> routed = new List<string>();
             if (profile == null) return routed;
             NetworkInterface adapter = PhysicalAdapter();
@@ -115,7 +154,8 @@ namespace Netlane {
             IPv4InterfaceProperties properties = adapter.GetIPProperties().GetIPv4Properties();
             if (gateway == null || properties == null) return routed;
             int index = properties.Index;
-            foreach (IPAddress endpoint in Resolve(profile.Hostname)) {
+            installedVia = gateway + "|" + index;
+            foreach (IPAddress endpoint in EndpointAddresses(profile)) {
                 uint best;
                 if (Native.GetBestInterface(ToUInt(endpoint), out best) == 0 && best == (uint)index) continue;
                 string arguments = AddArguments(endpoint, gateway, index);
@@ -131,6 +171,10 @@ namespace Netlane {
         }
 
         internal static void Clear() {
+            lock (Gate) ClearLocked();
+        }
+
+        static void ClearLocked() {
             foreach (string address in Installed.ToArray()) {
                 IPAddress parsed;
                 if (!IPAddress.TryParse(address, out parsed)) continue;

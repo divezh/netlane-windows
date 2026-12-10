@@ -39,8 +39,10 @@ namespace Netlane {
             if (attemptServer != null) lastAttempt[attemptServer] = AttemptPath + " · " + outcome;
         }
         bool settingsPending;
+        // The other VPN beside Netlane is announced once, not on every reconnect.
+        string lastOtherVpn;
         static string NetworkSettings(Profile profile) {
-            return profile.Routing.EngineConfig() + "\n" + String.Join("\n", profile.DnsServers);
+            return profile.Routing.EngineConfig() + "\n" + String.Join("\n", profile.DnsServers) + "\n" + String.Join("\n", profile.LocalDomains) + "\n" + String.Join("\n", profile.BypassNetworks);
         }
         void CaptureAttempt(Profile profile) {
             attemptServer = state.SelectedServerId;
@@ -63,12 +65,21 @@ namespace Netlane {
         Control[] liveOnly, idleOnly;
         PublicIp publicIp;
         bool ipThroughVpn, ipChecking, ipFailed;
+        // The SOCKS port of the running session, 0 for the system tunnel.
+        int sessionProxyPort;
+        internal static string ProxyNote(int port) { return "Прокси SOCKS5 127.0.0.1:" + port + ": укажите его в Throne или другой программе. Трафик остальных программ идёт мимо Netlane."; }
         int ipGeneration;
         // «Авто»: the transport being tried for this start, whether the other one was tried already, and a watch.
         string autoAttempt;
         bool autoFellBack;
         // The server refused the credentials in this session: no transport fallback, and the reason stays on screen.
         bool accessDenied;
+        // "<adapters>" or "<adapters>:killswitch" from the worker: another VPN is up beside Netlane.
+        internal static string OtherVpnText(string detail) {
+            bool killSwitch = detail.EndsWith(":killswitch");
+            string names = killSwitch ? detail.Substring(0, detail.Length - 11) : detail;
+            return "Рядом работает " + names + ": его сети и DNS идут мимо Netlane." + (killSwitch ? " Kill Switch на этот сеанс выключен, иначе он отрезал бы этот VPN." : "");
+        }
         internal const string AccessDeniedText = "Сервер отказал в доступе: администратор отключил пользователя, истёк срок доступа, закончилась квота или сменился пароль. Обратитесь к администратору.";
         int autoGeneration;
         readonly Timer pingNoteTimer = new Timer { Interval = 30 * 1000 };
@@ -120,6 +131,19 @@ namespace Netlane {
                 state.DnsServers=previous;
                 if(error is FormatException)throw;
                 EngineLog.Write("DNS settings save failed: "+error.Message);return false;
+            }
+            state.NotifyChanged();return true;
+        }
+        bool ISettingsHost.SaveLocalDomains(List<string> entries) {
+            List<string> previous=state.LocalDomains;
+            try {
+                state.LocalDomains=LocalDomains.Normalize(entries);
+                if(state.SelectedServer!=null)state.SessionProfile().Serialize();
+                if(!previewOnly)StateStore.Save(dataDirectory,state);
+            } catch(Exception error) {
+                state.LocalDomains=previous;
+                if(error is FormatException)throw;
+                EngineLog.Write("Local domains save failed: "+error.Message);return false;
             }
             state.NotifyChanged();return true;
         }
@@ -552,7 +576,8 @@ namespace Netlane {
             ipChecking = true; ipFailed = false; RefreshNetwork();
             if (delayMs > 0) await Task.Delay(delayMs);
             if (generation != ipGeneration || IsDisposed) return;
-            bool throughVpn = view == ConnectionView.Connected;
+            // In proxy mode this check, like every program not set to use the proxy, goes direct.
+            bool throughVpn = view == ConnectionView.Connected && sessionProxyPort == 0;
             try {
                 PublicIp result = null;
                 // Right after connecting the network is still settling: one quiet retry before reporting a failure.
@@ -951,7 +976,7 @@ namespace Netlane {
                         BeginAuto(false);
                         Profile nextProfile = state.SessionProfile();
                         CaptureAttempt(nextProfile);
-                        await connection.StartAsync(nextProfile, true, 0);
+                        sessionProxyPort = state.SessionSocksPort; await connection.StartAsync(nextProfile, sessionProxyPort == 0, sessionProxyPort);
                     } catch (Exception error) { DropPending(); EngineLog.Write("switch failed: " + error); Error("Не удалось переключиться: " + error.Message); return; }
                     finally { busy = false; ControlsEnabled(); }
                 }
@@ -1215,8 +1240,8 @@ namespace Netlane {
             if (session.Routing.Applications.Count > 0 && !EngineSpec.SupportsApplications) { Error("Эта сборка не поддерживает правила приложений. Используйте полный комплект Netlane Connect."); return; }
             CaptureAttempt(session);
             string startedServer = state.SelectedServerId, startedSet = state.SelectedRuleSet.Id;
-            busy = true; failed = false; accessDenied = false; reconnectAttempts = 0; retrySeconds = 0; ApplyView(ConnectionView.Connecting, null, "Подтвердите запрос Windows на запуск VPN."); ControlsEnabled();
-            try { await connection.StartAsync(session, true, 0); if (view == ConnectionView.Connecting) Note("Ожидаем подтверждения от VPN-сервера…"); }
+            busy = true; failed = false; accessDenied = false; reconnectAttempts = 0; retrySeconds = 0; ApplyView(ConnectionView.Connecting, null, state.ProxyMode ? "Запускаю прокси SOCKS5…" : "Подтвердите запрос Windows на запуск VPN."); ControlsEnabled();
+            try { sessionProxyPort = state.SessionSocksPort; await connection.StartAsync(session, sessionProxyPort == 0, sessionProxyPort); if (view == ConnectionView.Connecting) Note("Ожидаем подтверждения от VPN-сервера…"); }
             catch (System.ComponentModel.Win32Exception error) { Error(error.NativeErrorCode == 1223 ? "Запрос прав администратора отменён. VPN не включён." : "Не удалось запустить VPN. Распакуйте приложение заново."); }
             catch (Exception error) { EngineLog.Write("connect failed: " + error); Error("Не удалось запустить движок: " + error.Message); }
             finally { busy = false; ControlsEnabled(); }
@@ -1230,6 +1255,7 @@ namespace Netlane {
                 if (IsDisposed) return;
                 if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = new TrafficMeter(new AdapterTraffic()); traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
                 else if (engineState.StartsWith("RECONNECTING")) { reconnectAttempts++; if (reconnectAttempts == 1) trayMenu.Notify(Program.ProductName, "Соединение потеряно, переподключаюсь"); int pause = 5; Int32.TryParse(engineState.IndexOf(':') >= 0 ? engineState.Substring(engineState.IndexOf(':') + 1) : "", out pause); retrySeconds = pause > 0 ? pause : 5; ApplyView(ConnectionView.Reconnecting, null, "Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); timer.Start(); tray.Text = Program.ProductName + " · Переподключение"; }
+                else if (engineState.StartsWith("OTHER_VPN:")) { string other = engineState.Substring(10); if (other != lastOtherVpn) trayMenu.Notify(Program.ProductName, OtherVpnText(other)); lastOtherVpn = other; }
                 else if (engineState == "ACCESS_DENIED") { RecordAttempt("сервер отклонил доступ"); accessDenied = true; Error(AccessDeniedText); tray.Text = Program.ProductName + " · Доступ закрыт"; }
                 else if (engineState == "KILL_SWITCH_ACTIVE") { failed = true; timer.Stop(); ApplyView(ConnectionView.KillSwitch, null, accessDenied ? "Доступ закрыт сервером. Нажмите «Отключиться», чтобы вернуть интернет." : "Нажмите «Отключиться», чтобы снять блокировку интернета."); tray.Text = Program.ProductName + " · Kill Switch"; trayMenu.Notify(Program.ProductName, accessDenied ? "Доступ закрыт сервером. Интернет заблокирован Kill Switch." : "Интернет заблокирован: Kill Switch удерживает защиту"); }
                 else if ((engineState == "CONNECTION_ERROR" || engineState == "WORKER_ERROR") && accessDenied) { }
@@ -1275,6 +1301,7 @@ namespace Netlane {
             int generation = ++tunnelCheck;
             await Task.Delay(2500);
             if (IsDisposed || generation != tunnelCheck || !connection.Active) return;
+            if (sessionProxyPort != 0) { Note(ProxyNote(sessionProxyPort)); return; }
             string problem = TunnelProblem();
             if (problem == null) return;
             EngineLog.Write("tunnel: " + problem);

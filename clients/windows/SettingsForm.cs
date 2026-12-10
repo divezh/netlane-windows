@@ -14,6 +14,7 @@ namespace Netlane {
         ClientState State { get; }
         void SaveState();
         bool SaveDnsServers(List<string> servers);
+        bool SaveLocalDomains(List<string> entries);
         Task SwitchTo(string serverId, string ruleSetId);
         bool VpnActive { get; }
         void ImportLink();

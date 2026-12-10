@@ -19,6 +19,9 @@ namespace Netlane {
             stack.Add(Toggle("Kill Switch", "Блокировать интернет, если VPN оборвался. Обычная сеть вернётся после «Отключиться».", s => s.KillSwitch, (s, v) => s.KillSwitch = v));
             stack.Add(Toggle("Anti-DPI", "Дополнительные меры против распознавания VPN. Включайте при обрывах и блокировках.", s => s.AntiDpi, (s, v) => s.AntiDpi = v));
             Label applies = Hint("Kill Switch и Anti-DPI применяются при следующем подключении."); applies.Height = 26; stack.Add(applies);
+            stack.Add(Group("РЕЖИМ"));
+            stack.Add(Toggle("Прокси SOCKS5 вместо системного VPN", "Для Throne и других программ со своей маршрутизацией: Netlane не трогает маршруты и не просит прав администратора.", s => s.ProxyMode, (s, v) => s.ProxyMode = v));
+            stack.Add(BuildProxyPort());
             stack.Add(Group("DNS ДЛЯ VPN")); stack.Add(BuildDnsSettings());
             stack.Add(Group("КОНФИДЕНЦИАЛЬНОСТЬ"));
             stack.Add(Toggle("Показывать внешний IP", "Узнавать ваш адрес и страну через cloudflare.com, чтобы показать на главной, как вас видят сайты.", s => !s.HidePublicIp, (s, v) => s.HidePublicIp = !v));
@@ -28,6 +31,28 @@ namespace Netlane {
             stack.Add(Toggle("Закрытие окна сворачивает в трей", "Крестик прячет окно, VPN продолжает работать. Выход — в меню значка в трее.", s => s.CloseToTray, (s, v) => s.CloseToTray = v));
             for (int i = stack.Count - 1; i >= 0; i--) { stack[i].Dock = DockStyle.Top; page.Controls.Add(stack[i]); }
             return page;
+        }
+        TextBox proxyPort;
+        Label proxyNotice;
+        // Port of the local proxy; saved as soon as it is valid.
+        Control BuildProxyPort() {
+            TableLayoutPanel box = new TableLayoutPanel { Height = 92, ColumnCount = 2, RowCount = 2, BackColor = Theme.Ground, Margin = new Padding(0) };
+            box.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120)); box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            box.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); box.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Label caption = MainForm.TextLabel("Порт 127.0.0.1:", Theme.BodySize, Theme.Ink); caption.TextAlign = ContentAlignment.MiddleLeft; caption.Dock = DockStyle.Fill;
+            proxyPort = new TextBox { Width = 90, MaxLength = 5, BackColor = Theme.Card, ForeColor = Theme.Ink, BorderStyle = BorderStyle.FixedSingle, Anchor = AnchorStyles.Left, AccessibleName = "Порт прокси SOCKS5", Text = state.ProxyPort.ToString() };
+            proxyNotice = Hint("В Throne: исходящий SOCKS5 на этот порт для нужных сайтов, а процесс trusttunnel_client.exe — напрямую. Правила программ Netlane в этом режиме не действуют.");
+            proxyNotice.ForeColor = Theme.Muted; proxyNotice.Dock = DockStyle.Fill;
+            proxyPort.TextChanged += delegate {
+                if (refreshingToggles) return;
+                int port;
+                if (!Int32.TryParse(proxyPort.Text, out port) || !ClientState.ValidProxyPort(port)) { proxyNotice.ForeColor = Theme.Danger; proxyNotice.Text = "Порт — число от 1024 до 65535."; return; }
+                proxyNotice.ForeColor = Theme.Muted; proxyNotice.Text = "Порт сохранён. Применится при следующем подключении.";
+                if (state.ProxyPort == port) return;
+                state.ProxyPort = port; state.NotifyChanged(); host.SaveState();
+            };
+            box.Controls.Add(caption, 0, 0); box.Controls.Add(proxyPort, 1, 0); box.Controls.Add(proxyNotice, 0, 1); box.SetColumnSpan(proxyNotice, 2);
+            return box;
         }
         static Label Group(string text) { Label label = MainForm.TextLabel(text, Theme.CaptionSize, Theme.Muted); label.TextAlign = ContentAlignment.BottomLeft; label.Padding = new Padding(0, 0, 0, 6); label.Height = 34; return label; }
         Control Toggle(string title, string detail, Func<ClientState, bool> get, Action<ClientState, bool> set) {
@@ -44,7 +69,7 @@ namespace Netlane {
         void RefreshConnection() {
             RefreshDns();
             refreshingToggles = true;
-            try { foreach (var pair in toggles) pair.Key.Checked = pair.Value(state); }
+            try { foreach (var pair in toggles) pair.Key.Checked = pair.Value(state); if (proxyPort != null && !proxyPort.Focused) proxyPort.Text = state.ProxyPort.ToString(); }
             finally { refreshingToggles = false; }
         }
 

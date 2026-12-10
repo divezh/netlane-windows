@@ -85,11 +85,20 @@ namespace Netlane {
         public List<RuleSet> RuleSets { get; set; }
         public string SelectedRuleSetId { get; set; }
         public List<string> DnsServers { get; set; }
+        // Domains of another VPN (office over L2TP and the like): see LocalDomains.
+        public List<string> LocalDomains { get; set; }
         public List<Subscription> Subscriptions { get; set; }
         // DNS entries left out by the last Validate (they no longer pass the checks); not stored.
         [ScriptIgnore] internal List<string> DroppedDns { get; private set; }
         public bool KillSwitch { get; set; }
         public bool AntiDpi { get; set; }
+        // SOCKS5 proxy instead of the system tunnel: another program (Throne, a browser) sends
+        // the traffic it chooses to 127.0.0.1:ProxyPort. No tunnel, no administrator rights.
+        public const int DefaultProxyPort = 2088;
+        public bool ProxyMode { get; set; }
+        public int ProxyPort { get; set; }
+        [ScriptIgnore] public int SessionSocksPort { get { return ProxyMode ? ProxyPort : 0; } }
+        public static bool ValidProxyPort(int port) { return port >= 1024 && port <= 65535; }
         public bool StartWithWindows { get; set; }
         public bool AutoConnect { get; set; }
         public bool CloseToTray { get; set; }
@@ -106,7 +115,7 @@ namespace Netlane {
         public event Action Changed;
 
         public static ClientState CreateEmpty() {
-            ClientState state = new ClientState { Version = CurrentVersion, Servers = new List<Server>(), RuleSets = new List<RuleSet>(), KillSwitch = true, CloseToTray = true };
+            ClientState state = new ClientState { Version = CurrentVersion, Servers = new List<Server>(), RuleSets = new List<RuleSet>(), KillSwitch = true, CloseToTray = true, ProxyPort = DefaultProxyPort };
             state.EnsureBuiltin();
             return state;
         }
@@ -137,6 +146,10 @@ namespace Netlane {
             if (SkippedUpdateVersion != null && (SkippedUpdateVersion.Length > 32 || !System.Version.TryParse(SkippedUpdateVersion, out skipped))) SkippedUpdateVersion = null;
             DroppedDns = new List<string>();
             DnsServers = DnsSettings.Sanitize(DnsServers, DroppedDns);
+            if (!ValidProxyPort(ProxyPort)) { ProxyPort = DefaultProxyPort; ProxyMode = false; }
+            List<string> domains = new List<string>();
+            foreach (string entry in LocalDomains ?? new List<string>()) { try { domains.Add(Netlane.LocalDomains.NormalizeEntry(entry)); } catch (FormatException) { DroppedDns.Add(entry ?? ""); } }
+            LocalDomains = domains.GroupBy(Netlane.LocalDomains.Domain).Select(g => g.First()).Take(Netlane.LocalDomains.Maximum).ToList();
             EnsureBuiltin();
             if (Servers.Count > MaxServers) throw new FormatException("Не больше 50 серверов.");
             if (RuleSets.Count > MaxRuleSets) throw new FormatException("Не больше 20 наборов правил.");
@@ -172,6 +185,8 @@ namespace Netlane {
             profile.Routing = SelectedRuleSet.Routing.Copy();
             Subscription source = Subscriptions.FirstOrDefault(sub => sub.Id == server.SubscriptionId);
             profile.DnsServers = DnsSettings.Normalize(source != null && source.ManagedDns != null ? source.ManagedDns : DnsServers);
+            profile.LocalDomains = new List<string>(LocalDomains ?? new List<string>());
+            profile.BypassNetworks = source != null && source.ManagedBypass != null ? new List<string>(source.ManagedBypass) : new List<string>();
             profile.KillSwitch = KillSwitch;
             profile.AntiDpi = AntiDpi;
             profile.Validate();

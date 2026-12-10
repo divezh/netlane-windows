@@ -48,6 +48,83 @@ namespace Netlane {
         static void RejectState(Action action) { try { action(); } catch (FormatException) { return; } throw new Exception("State rule violation was accepted."); }
         static Profile LegacyEquivalent(string text) { Profile p = Profile.Import(text); p.KillSwitch = true; p.AntiDpi = false; p.Routing = new Routing(); return p; }
         // Servers, rule sets and the client state (spec 2026-11-03 servers and rule sets).
+        // Working beside L2TP, WireGuard, Tailscale or Throne (docs: claude/netlane-review-2026-12.md).
+        static void CoexistTests() {
+            Check(Contains("10.0.0.0/8","10.1.2.0/24")&&!Contains("10.1.2.0/24","10.0.0.0/8")&&Contains("0.0.0.0/0","203.0.113.7/32")&&!Contains("203.0.113.0/24","203.0.114.0/24"),"CIDR containment.");
+            Check(Cidr.Parse("10.1.2.3/8").ToString()=="10.0.0.0/8"&&Cidr.Parse("203.0.113.7").ToString()=="203.0.113.7/32","CIDR normalizes to the network address.");
+            Cidr ignored;Check(!Cidr.TryParse("10.0.0.0/33",out ignored)&&!Cidr.TryParse("2001:db8::/32",out ignored)&&!Cidr.TryParse("x",out ignored)&&!Cidr.TryParse(null,out ignored),"Bad CIDR refused.");
+            // Masks come from the route table in network order inside a little-endian DWORD.
+            Check(Cidr.PrefixOf(BitConverter.ToUInt32(new byte[]{255,255,255,0},0))==24&&Cidr.PrefixOf(0)==0&&Cidr.PrefixOf(0xFFFFFFFF)==32,"Route table mask to prefix.");
+            // Office over L2TP: a public office range and a private one; a WireGuard full tunnel as 0/1 + 128/1.
+            List<string> excluded=Coexistence.ExcludedRoutes(new[]{"0.0.0.0/0","0.0.0.0/1","128.0.0.0/1","198.51.100.0/24","198.51.100.128/25","192.168.88.0/24","10.8.0.2/32","100.100.100.100/32","255.255.255.255/32","224.0.0.0/4","127.0.0.0/8","203.0.113.5/32","bogus"});
+            Check(excluded.SequenceEqual(new[]{"198.51.100.0/24","203.0.113.5/32"}),"Other VPN networks outside the base exclusions, without full-tunnel halves, duplicates or multicast: "+String.Join(" ",excluded));
+            Check(Coexistence.ExcludedRoutes(Enumerable.Range(0,200).Select(i=>"203.0."+i+".0/24")).Count==Coexistence.MaxExcluded,"Excluded routes are capped.");
+            Check(Coexistence.IsForeignTunnel(23,"Офис L2TP","WAN Miniport (L2TP)")&&Coexistence.IsForeignTunnel(53,"wg0","WireGuard Tunnel")&&Coexistence.IsForeignTunnel(53,"tailscale","Tailscale Tunnel")&&Coexistence.IsForeignTunnel(6,"OpenVPN","TAP-Windows Adapter V9"),"PPP, Wintun/WireGuard and TAP adapters are other VPNs.");
+            Check(!Coexistence.IsForeignTunnel(53,"Netlane","Wintun Userspace Tunnel")&&!Coexistence.IsForeignTunnel(6,"Ethernet","Intel(R) Ethernet")&&!Coexistence.IsForeignTunnel(71,"Wi-Fi","Intel(R) Wi-Fi 6"),"Our adapter and physical links are not.");
+            Coexistence coexist=Coexistence.From(new[]{new ForeignTunnel{Name="Офис",Routes=new List<string>{"198.51.100.0/24","192.168.88.0/24"},DnsServers=new List<string>{"192.168.88.1"}},new ForeignTunnel{Name="wg0",Routes=new List<string>{"0.0.0.0/1","128.0.0.0/1"},DnsServers=new List<string>{"192.168.88.1","10.8.0.1"}}});
+            Check(coexist.Active&&coexist.Names=="Офис, wg0"&&coexist.Excluded.SequenceEqual(new[]{"198.51.100.0/24"})&&coexist.DnsServers.SequenceEqual(new[]{"192.168.88.1","10.8.0.1"}),"Coexistence summary.");
+            // Local domains of the other VPN.
+            Check(LocalDomains.Parse(" Corp.Local \r\n*.lan.example=10.0.0.53,10.0.0.54\n.office").SequenceEqual(new[]{"corp.local","lan.example=10.0.0.53,10.0.0.54","office"}),"Local domain entries normalize.");
+            foreach(string bad in new[]{"corp local","corp.local=","corp.local=dns.example","corp.local=10.0.0.0.1","corp.local=127.0.0.1","corp.local=1.1.1.1=2","-corp.local","corp..local","corp.local=010.0.0.1","corp.local=1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5","x';Remove-Item C:\\ -Recurse;'"}){bool refused=false;try{LocalDomains.NormalizeEntry(bad);}catch(FormatException){refused=true;}Check(refused,"Bad local domain accepted: "+bad);}
+            RejectState(delegate{LocalDomains.Parse("corp.local\ncorp.local=10.0.0.53");});
+            RejectState(delegate{LocalDomains.Normalize(Enumerable.Range(1,33).Select(i=>"d"+i+".local"));});
+            List<string> skipped;string script=LocalDomains.Script(new[]{"corp.local","lan.example=10.0.0.53"},new string[0],out skipped);
+            Check(skipped.SequenceEqual(new[]{"corp.local"})&&script.Contains("-Namespace '.lan.example','lan.example' -NameServers '10.0.0.53' -Comment 'Netlane session'")&&!script.Contains("corp.local")&&script.StartsWith("$ErrorActionPreference='Stop';Get-DnsClientNrptRule"),"NRPT script: stale rules removed first, a domain without a DNS server is skipped.");
+            script=LocalDomains.Script(new[]{"corp.local"},new[]{"192.168.88.1","10.8.0.1"},out skipped);
+            Check(skipped.Count==0&&script.Contains("-Namespace '.corp.local','corp.local' -NameServers '192.168.88.1','10.8.0.1'"),"A bare domain uses the other VPN's DNS servers.");
+            Check(LocalDomains.AllServers(new[]{"corp.local","lan.example=10.0.0.53"},new[]{"192.168.88.1"}).SequenceEqual(new[]{"192.168.88.1","10.0.0.53"}),"DNS servers the engine must let through.");
+            // The engine configuration of a session beside other VPNs.
+            Profile profile=Profile.Import(Fixture);profile.KillSwitch=true;profile.LocalDomains=new List<string>{"corp.local","lan.example=10.0.0.53"};
+            string plain=profile.EngineConfig(0);
+            Check(plain.Contains("killswitch_enabled = true")&&plain.Contains("\"2000::/3\"")&&plain.Contains("\"100.64.0.0/10\"")&&!plain.Contains("198.51.100.0/24"),"Alone: Kill Switch stays and IPv6 goes into the tunnel.");
+            string beside=profile.EngineConfig(0,coexist);
+            Check(beside.Contains("killswitch_enabled = false")&&beside.Contains("excluded_routes = [\"0.0.0.0/8\", \"10.0.0.0/8\", \"100.64.0.0/10\", \"169.254.0.0/16\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"224.0.0.0/3\", \"198.51.100.0/24\"]"),"Beside another VPN: its networks stay out and Kill Switch is off: "+beside);
+            Check(beside.Contains("bypass_routing = \"system\"")==EngineSpec.SupportsApplications&&beside.Contains("dns_allowed = [\"192.168.88.1\", \"10.8.0.1\", \"10.0.0.53\"]")==EngineSpec.SupportsApplications,"The patched engine routes direct traffic by the system table and lets the other VPN's DNS through.");
+            Check(!profile.EngineConfig(18090,coexist).Contains("excluded_routes")&&profile.EngineConfig(18090,coexist).Contains("killswitch_enabled = false"),"SOCKS sessions never touch routes.");
+            Check(Profile.Deserialize(profile.Serialize()).LocalDomains.SequenceEqual(profile.LocalDomains),"Local domains reach the elevated worker.");
+            ClientState state=ClientState.CreateEmpty();state.Servers.Add(Server.FromProfile(Profile.Import(Fixture)));state.SelectServer(state.Servers[0].Id);state.LocalDomains=new List<string>{"corp.local"};
+            Check(state.SessionProfile().LocalDomains.SequenceEqual(new[]{"corp.local"}),"Session carries the local domains.");
+            state.LocalDomains=new List<string>{"corp.local","bad entry","corp.local=10.0.0.53"};state.Validate();
+            Check(state.LocalDomains.SequenceEqual(new[]{"corp.local"})&&state.DroppedDns.Contains("bad entry"),"Stored local domains are sanitized, not fatal.");
+            // The endpoint route goes to the address the engine dials, not to whatever the hostname resolves to.
+            Profile direct=Profile.Import(Fixture.Replace("[\"vpn.example.com:443\"]","[\"203.0.113.10:443\"]"));
+            Check(RouteException.EndpointAddresses(direct).Select(a=>a.ToString()).SequenceEqual(new[]{"203.0.113.10"}),"Endpoint route uses the profile address.");
+            Check(RouteException.EndpointAddresses(Profile.Import(Fixture.Replace("[\"vpn.example.com:443\"]","[\"127.0.0.1:443\"]"))).Count==0&&RouteException.EndpointAddresses(null).Count==0,"Loopback endpoints get no route.");
+            // Networks the panel keeps out of every tunnel ("Сети мимо Netlane").
+            string plainFeed=Feed(6,new[]{"main","Main","NL",NodeLink("ams.example.com","password-12345",null)});
+            Func<string,string> withBypass=list=>plainFeed.Substring(0,plainFeed.Length-1)+",\"client_settings\":{\"version\":1,\"revision\":3,\"dns_servers\":null,\"rule_sets\":[],\"bypass_networks\":"+list+"}}";
+            SubscriptionFeed bypassFeed=SubscriptionFeed.Parse(withBypass("[\"198.51.100.7/24\",\"203.0.113.5\"]"));
+            Check(bypassFeed.Bypass.SequenceEqual(new[]{"198.51.100.0/24","203.0.113.5/32"}),"Bypass networks are read from the subscription.");
+            Check(SubscriptionFeed.Parse(withBypass("null")).Bypass.Count==0&&SubscriptionFeed.Parse(plainFeed).Bypass.Count==0,"Older panels send no bypass networks.");
+            foreach(string bad in new[]{"[\"0.0.0.0/0\"]","[\"example.com\"]","[5]","\"198.51.100.0/24\""})RejectFeed(withBypass(bad),"bad bypass networks "+bad);
+            ClientState fed=ClientState.CreateEmpty();Subscription fedSub=fed.AddSubscription("https://ams.example.com/abcdefghijklmnopqrstuvwxyz/sub/bypass");
+            Check(fed.ApplyFeed(fedSub.Id,bypassFeed,null).SettingsChanged,"New bypass networks count as a settings change.");
+            Check(!fed.ApplyFeed(fedSub.Id,SubscriptionFeed.Parse(withBypass("[\"198.51.100.7/24\",\"203.0.113.5\"]")),null).SettingsChanged,"Same networks change nothing.");
+            fed.SelectServer(fed.Servers.Single().Id);
+            Profile fedSession=fed.SessionProfile();
+            Check(fedSession.BypassNetworks.SequenceEqual(new[]{"198.51.100.0/24","203.0.113.5/32"})&&fedSession.EngineConfig(0).Contains("\"224.0.0.0/3\", \"198.51.100.0/24\", \"203.0.113.5/32\"]"),"Bypass networks stay out of the tunnel.");
+            Check(fedSession.EngineConfig(0,coexist).Contains("\"198.51.100.0/24\", \"203.0.113.5/32\"]")&&fedSession.EngineConfig(0,coexist).Split(new[]{"198.51.100.0/24"},StringSplitOptions.None).Length==2,"A network both detected and listed is excluded once.");
+            fed.Validate();
+            Check(fed.Subscriptions[0].ManagedBypass.Count==2,"Stored bypass networks survive validation.");
+            Check(MainForm.OtherVpnText("Офис:killswitch").Contains("Офис")&&MainForm.OtherVpnText("Офис:killswitch").Contains("Kill Switch")&&!MainForm.OtherVpnText("wg0").Contains("Kill Switch"),"The user is told about the other VPN and Kill Switch.");
+        }
+        // SOCKS5 instead of the system tunnel, for Throne and other programs with their own routing.
+        static void ProxyModeTests() {
+            ClientState state=ClientState.CreateEmpty();
+            Check(!state.ProxyMode&&state.ProxyPort==ClientState.DefaultProxyPort&&state.SessionSocksPort==0,"The system tunnel stays the default.");
+            state.ProxyMode=true;Check(state.SessionSocksPort==ClientState.DefaultProxyPort,"Proxy mode listens on its port.");
+            state.ProxyPort=80;state.Validate();Check(!state.ProxyMode&&state.ProxyPort==ClientState.DefaultProxyPort,"A privileged or broken port falls back to the tunnel and the default port.");
+            Check(!ClientState.ValidProxyPort(1023)&&ClientState.ValidProxyPort(1024)&&ClientState.ValidProxyPort(65535)&&!ClientState.ValidProxyPort(65536),"Proxy port range.");
+            string stored=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(ClientState.CreateEmpty()).Replace("\"ProxyPort\":"+ClientState.DefaultProxyPort,"\"ProxyPort\":0");
+            ClientState older=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<ClientState>(stored);older.Validate();
+            Check(older.ProxyPort==ClientState.DefaultProxyPort&&!older.ProxyMode,"State from an older version gets the default port.");
+            Profile profile=Profile.Import(Fixture);profile.KillSwitch=true;
+            string config=profile.EngineConfig(ClientState.DefaultProxyPort);
+            Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
+            Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
+        }
+        static bool Contains(string outer, string inner) { return Cidr.Parse(outer).Contains(Cidr.Parse(inner)); }
+
         static void DnsTests() {
             foreach(string local in new[]{"192.168.1.1","10.0.0.1:53","127.0.0.1","172.16.5.5","169.254.1.1","tls://192.168.1.1","[fe80::1]:53","fd00::1","::1"}){
                 string message=null;try{DnsSettings.NormalizeServer(local);}catch(FormatException error){message=error.Message;}
@@ -91,6 +168,13 @@ namespace Netlane {
                 input.Text="not a resolver";Check(!settings.SaveDns()&&host.Value.DnsServers[0]=="1.1.1.1","Invalid DNS leaves the previous setting intact.");
                 host.FailDns=true;input.Text="9.9.9.9";Check(!settings.SaveDns()&&host.Value.DnsServers[0]=="1.1.1.1","Failed persistence preserves the previous DNS.");host.FailDns=false;
                 input.Clear();Check(settings.SaveDns()&&host.Value.DnsServers.Count==0,"Clearing DNS restores the engine default.");
+                TextBox domains=AllControls(settings).OfType<TextBox>().First(c=>c.AccessibleName=="Домены другого VPN");
+                domains.Text="Corp.Local\r\nlan.example=10.0.0.53";Check(settings.SaveDns()&&host.Value.LocalDomains.SequenceEqual(new[]{"corp.local","lan.example=10.0.0.53"}),"Local domains save with DNS.");
+                domains.Text="corp local";Check(!settings.SaveDns()&&host.Value.LocalDomains.Count==2,"Invalid local domain leaves the previous list.");
+                TextBox port=AllControls(settings).OfType<TextBox>().First(c=>c.AccessibleName=="Порт прокси SOCKS5");
+                Check(port.Text==ClientState.DefaultProxyPort.ToString()&&AllControls(settings).OfType<ToggleSwitch>().Any(t=>t.Text=="Прокси SOCKS5 вместо системного VPN"),"Proxy mode toggle and port are on the connection page.");
+                port.Text="70000";Check(host.Value.ProxyPort==ClientState.DefaultProxyPort,"Invalid proxy port is not saved.");
+                port.Text="3090";Check(host.Value.ProxyPort==3090,"A valid proxy port is saved.");
             }
         }
 
@@ -326,6 +410,7 @@ namespace Netlane {
             internal readonly ClientState Value = ClientState.CreateEmpty(); internal int Saves; internal bool Active; internal bool FailDns;
             public ClientState State { get { return Value; } }
             public void SaveState() { Saves++; }
+            public bool SaveLocalDomains(List<string> entries) { if(FailDns)return false;Value.LocalDomains=LocalDomains.Normalize(entries);Saves++;Value.NotifyChanged();return true; }
             public bool SaveDnsServers(List<string> servers) { if(FailDns)return false;Value.DnsServers=DnsSettings.Normalize(servers);Saves++;Value.NotifyChanged();return true; }
             public Task SwitchTo(string serverId, string ruleSetId) { if (serverId != null) Value.SelectServer(serverId); if (ruleSetId != null) Value.SelectRuleSet(ruleSetId); return Task.FromResult(0); }
             public bool VpnActive { get { return Active; } }
@@ -980,7 +1065,7 @@ namespace Netlane {
                 Reject(Fixture.Replace("[\"vpn.example.com:443\"]","[\"vpn.example.com:443\", \"other.example.com:443\"]"));
                 Reject(Fixture.Replace("vpn.example.com:443","user@vpn.example.com:443"));Reject(new string('x',32769));
                 string config=profile.EngineConfig(0);Check(config.Contains("[listener.tun]")&&config.Contains("skip_verification = false")&&config.Contains("killswitch_enabled = true"),"Unsafe TUN configuration.");
-                Check(config.Contains("included_routes = [\"0.0.0.0/0\"]")&&config.Contains("192.168.0.0/16")&&config.Contains("224.0.0.0/3"),"TUN routes missing: the official CLI installs no routes when included_routes is absent.");
+                Check(config.Contains("included_routes = [\"0.0.0.0/0\", \"2000::/3\"]")&&config.Contains("100.64.0.0/10")&&config.Contains("192.168.0.0/16")&&config.Contains("224.0.0.0/3"),"TUN routes missing: the official CLI installs no routes when included_routes is absent.");
                 config=profile.EngineConfig(18090);Check(config.Contains("127.0.0.1:18090")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"SOCKS test modifies system routing.");
                 string dir=Path.Combine(Path.GetTempPath(),"Netlane-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
                 try {
@@ -1085,6 +1170,8 @@ namespace Netlane {
                 Check(!Worker.IsAccessDenied("03.11.2026 15:35:28.561360 ERROR [4432] VPNCORE connect: Failed to connect to endpoint"), "Other connection errors are not an access denial.");
                 Check(MainForm.AccessDeniedText.Contains("администратор"), "The access denial points the user to the administrator.");
                 DnsTests();
+                CoexistTests();
+                ProxyModeTests();
                 StateTests();
                 SubscriptionTests();
                 SubscriptionUiTests();
