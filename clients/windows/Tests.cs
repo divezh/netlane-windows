@@ -232,7 +232,7 @@ namespace Netlane {
             string onlyMain=Feed(6,new[]{"main","Main","NL",NodeLink("203.0.113.10","password-12345",null)});
             state.ApplyFeed(sub.Id,SubscriptionFeed.Parse(onlyMain.Substring(0,onlyMain.Length-1)+",\"client_settings\":{\"version\":1,\"revision\":4,\"dns_servers\":null,\"rule_sets\":[],\"server_routes\":"+routes+"}}"),null);
             Check(state.SessionProfile().Routes.Via.Count==0&&state.SessionProfile().Routes.VpnDestinations.SequenceEqual(new[]{"bank.example"}),"A route to an absent server is skipped.");
-            Check(MainForm.RouteDownText("Node B").Contains("Node B"),"The user is told which route is down.");
+            Check(MainForm.RouteDownText("Node B").Contains("Node B") && MainForm.RouteNoteText("Node B").Contains("«Node B»"),"The user is told which route is down.");
             // A dropped route server without an error line (a reboot): reported once the grace runs out, a blip is not.
             List<string> events=new List<string>();
             using(RouteWatch watch=new RouteWatch(2,e=>{lock(events)events.Add(e);},300)){
@@ -332,8 +332,8 @@ namespace Netlane {
                 // A route down is shown in the open window, not only as a tray balloon (which needs it hidden).
                 f.SetRoutesForTests("Москва","Польша");
                 f.RouteDown(1);Application.DoEvents();
-                Check(f.StatusNote==MainForm.RouteDownText("Польша"),"Route down: told under the status while the window is open.");
-                f.RouteDown(1);f.RouteDown(7);Check(f.StatusNote==MainForm.RouteDownText("Польша"),"Route down: once, and only for a known route.");
+                Check(f.StatusNote==MainForm.RouteNoteText("Польша"),"Route down: told under the status while the window is open.");
+                f.RouteDown(1);f.RouteDown(7);Check(f.StatusNote==MainForm.RouteNoteText("Польша"),"Route down: once, and only for a known route.");
                 f.RouteUp(1);Check(f.StatusNote=="","Route back: the note clears.");
                 f.SetRoutesForTests();
                 Application.DoEvents();List<Control> all=AllControls(f);
@@ -1218,6 +1218,8 @@ namespace Netlane {
                 } finally { Directory.Delete(dir,true); }
                 string logDump=EngineLog.Mask("loglevel = \"info\"\npassword = \"super-secret-password\"\nusername = \"alice\"\n");
                 Check(!logDump.Contains("super-secret-password")&&logDump.Contains("username = \"alice\"")&&logDump.Contains("password = \"***\""),"Engine log would leak the VPN password.");
+                Check(EngineLog.Level("loglevel = \"info\"\nvpn_mode = \"general\"\n",true)=="loglevel = \"debug\"\nvpn_mode = \"general\"\n"&&EngineLog.Level("loglevel = \"info\"\n",false)=="loglevel = \"info\"\n","engine-debug switches only the log level, and only when present.");
+                Check(EngineLog.Scrub("Proxy-Authorization: Basic YWxpY2U6c2VjcmV0")=="Proxy-Authorization: Basic ***"&&EngineLog.Scrub("authorization: basic Zm9v=")=="authorization: basic ***","Debug engine log would leak Basic credentials.");
                 // Working beside another VPN: the engine needs a /32 route to its endpoint through the physical gateway.
                 Check(RouteException.AddArguments(IPAddress.Parse("203.0.113.10"),IPAddress.Parse("192.0.2.1"),7)=="add 203.0.113.10 mask 255.255.255.255 192.0.2.1 metric 1 if 7","Endpoint route must be a host route through the physical gateway with metric 1.");
                 Check(RouteException.DeleteArguments(IPAddress.Parse("203.0.113.10"))=="delete 203.0.113.10","Removing the endpoint route names it without a mask.");
