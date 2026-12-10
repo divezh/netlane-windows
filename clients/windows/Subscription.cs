@@ -21,6 +21,8 @@ namespace Netlane {
         public string UpdatedAt { get; set; }
         public string LastError { get; set; }
         public List<string> ManagedDns { get; set; }
+        // Networks the panel keeps out of the tunnel (client_settings.bypass_networks).
+        public List<string> ManagedBypass { get; set; }
         public long SettingsRevision { get; set; }
         // The feed may advertise a newer client: version, download page and short notes.
         public string LatestClientVersion { get; set; }
@@ -41,6 +43,7 @@ namespace Netlane {
             if (String.IsNullOrEmpty(Id) || !Regex.IsMatch(Id, @"\A[0-9a-f]{32}\z")) throw new FormatException("Повреждённый идентификатор подписки.");
             if (!LooksLikeUrl(Url) || Url.Length > 2048) throw new FormatException("Адрес подписки должен начинаться с https:// и вести на /sub/.");
             ManagedDns = ManagedDns == null ? null : DnsSettings.Normalize(ManagedDns);
+            ManagedBypass = Coexistence.NormalizeBypass(ManagedBypass);
             if (UpdateHours < 1 || UpdateHours > 24) UpdateHours = DefaultHours;
             if (Name != null && (Name.Length > 64 || Name.Any(Char.IsControl))) Name = null;
             Version offered;
@@ -71,6 +74,7 @@ namespace Netlane {
         internal List<Server> Servers = new List<Server>();
         internal List<RuleSet> RuleSets = new List<RuleSet>();
         internal List<string> Dns;
+        internal List<string> Bypass = new List<string>();
         internal long SettingsRevision;
         internal string ClientVersion, ClientUrl, ClientNotes;
         // Null when the panel is older than 0.5.18 and sends no account block.
@@ -154,6 +158,13 @@ namespace Netlane {
                     object[] entries = dns as object[];
                     if (entries == null || entries.Any(d => !(d is string))) throw Broken("неверные DNS-серверы");
                     feed.Dns = DnsSettings.Normalize(entries.Cast<string>());
+                }
+                object bypass;
+                if (config.TryGetValue("bypass_networks",out bypass) && bypass != null) {
+                    object[] entries = bypass as object[];
+                    if (entries == null || entries.Any(n => !(n is string))) throw Broken("неверные сети мимо Netlane");
+                    try { feed.Bypass = Coexistence.NormalizeBypass(entries.Cast<string>()); }
+                    catch (FormatException) { throw Broken("неверные сети мимо Netlane"); }
                 }
                 HashSet<string> setIds = new HashSet<string>(), names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (object raw in (object[])sets) {
@@ -258,6 +269,7 @@ namespace Netlane {
             FeedResult result = new FeedResult();
             result.SettingsChanged = sub.SettingsRevision != feed.SettingsRevision ||
                 json.Serialize(sub.ManagedDns) != json.Serialize(feed.Dns) ||
+                json.Serialize(sub.ManagedBypass ?? new List<string>()) != json.Serialize(feed.Bypass) ||
                 json.Serialize(oldSets.OrderBy(r=>r.RemoteId).Select(r=>new {r.RemoteId,r.Name,r.Routing}).ToArray()) !=
                 json.Serialize(feed.RuleSets.OrderBy(r=>r.RemoteId).Select(r=>new {r.RemoteId,r.Name,r.Routing}).ToArray());
             foreach (RuleSet incoming in feed.RuleSets) {
@@ -274,6 +286,7 @@ namespace Netlane {
             }
             RuleSets.RemoveAll(r=>r.SubscriptionId == subscriptionId && feed.RuleSets.All(f=>f.RemoteId != r.RemoteId));
             sub.ManagedDns = feed.Dns == null ? null : new List<string>(feed.Dns);
+            sub.ManagedBypass = new List<string>(feed.Bypass);
             sub.SettingsRevision = feed.SettingsRevision;
             sub.LatestClientVersion = feed.ClientVersion;
             sub.ClientDownloadUrl = feed.ClientUrl;

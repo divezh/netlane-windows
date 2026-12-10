@@ -42,7 +42,7 @@ namespace Netlane {
         // The other VPN beside Netlane is announced once, not on every reconnect.
         string lastOtherVpn;
         static string NetworkSettings(Profile profile) {
-            return profile.Routing.EngineConfig() + "\n" + String.Join("\n", profile.DnsServers) + "\n" + String.Join("\n", profile.LocalDomains);
+            return profile.Routing.EngineConfig() + "\n" + String.Join("\n", profile.DnsServers) + "\n" + String.Join("\n", profile.LocalDomains) + "\n" + String.Join("\n", profile.BypassNetworks);
         }
         void CaptureAttempt(Profile profile) {
             attemptServer = state.SelectedServerId;

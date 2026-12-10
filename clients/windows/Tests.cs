@@ -90,6 +90,22 @@ namespace Netlane {
             Profile direct=Profile.Import(Fixture.Replace("[\"vpn.example.com:443\"]","[\"203.0.113.10:443\"]"));
             Check(RouteException.EndpointAddresses(direct).Select(a=>a.ToString()).SequenceEqual(new[]{"203.0.113.10"}),"Endpoint route uses the profile address.");
             Check(RouteException.EndpointAddresses(Profile.Import(Fixture.Replace("[\"vpn.example.com:443\"]","[\"127.0.0.1:443\"]"))).Count==0&&RouteException.EndpointAddresses(null).Count==0,"Loopback endpoints get no route.");
+            // Networks the panel keeps out of every tunnel ("Сети мимо Netlane").
+            string plainFeed=Feed(6,new[]{"main","Main","NL",NodeLink("ams.example.com","password-12345",null)});
+            Func<string,string> withBypass=list=>plainFeed.Substring(0,plainFeed.Length-1)+",\"client_settings\":{\"version\":1,\"revision\":3,\"dns_servers\":null,\"rule_sets\":[],\"bypass_networks\":"+list+"}}";
+            SubscriptionFeed bypassFeed=SubscriptionFeed.Parse(withBypass("[\"198.51.100.7/24\",\"203.0.113.5\"]"));
+            Check(bypassFeed.Bypass.SequenceEqual(new[]{"198.51.100.0/24","203.0.113.5/32"}),"Bypass networks are read from the subscription.");
+            Check(SubscriptionFeed.Parse(withBypass("null")).Bypass.Count==0&&SubscriptionFeed.Parse(plainFeed).Bypass.Count==0,"Older panels send no bypass networks.");
+            foreach(string bad in new[]{"[\"0.0.0.0/0\"]","[\"example.com\"]","[5]","\"198.51.100.0/24\""})RejectFeed(withBypass(bad),"bad bypass networks "+bad);
+            ClientState fed=ClientState.CreateEmpty();Subscription fedSub=fed.AddSubscription("https://ams.example.com/abcdefghijklmnopqrstuvwxyz/sub/bypass");
+            Check(fed.ApplyFeed(fedSub.Id,bypassFeed,null).SettingsChanged,"New bypass networks count as a settings change.");
+            Check(!fed.ApplyFeed(fedSub.Id,SubscriptionFeed.Parse(withBypass("[\"198.51.100.7/24\",\"203.0.113.5\"]")),null).SettingsChanged,"Same networks change nothing.");
+            fed.SelectServer(fed.Servers.Single().Id);
+            Profile fedSession=fed.SessionProfile();
+            Check(fedSession.BypassNetworks.SequenceEqual(new[]{"198.51.100.0/24","203.0.113.5/32"})&&fedSession.EngineConfig(0).Contains("\"224.0.0.0/3\", \"198.51.100.0/24\", \"203.0.113.5/32\"]"),"Bypass networks stay out of the tunnel.");
+            Check(fedSession.EngineConfig(0,coexist).Contains("\"198.51.100.0/24\", \"203.0.113.5/32\"]")&&fedSession.EngineConfig(0,coexist).Split(new[]{"198.51.100.0/24"},StringSplitOptions.None).Length==2,"A network both detected and listed is excluded once.");
+            fed.Validate();
+            Check(fed.Subscriptions[0].ManagedBypass.Count==2,"Stored bypass networks survive validation.");
             Check(MainForm.OtherVpnText("Офис:killswitch").Contains("Офис")&&MainForm.OtherVpnText("Офис:killswitch").Contains("Kill Switch")&&!MainForm.OtherVpnText("wg0").Contains("Kill Switch"),"The user is told about the other VPN and Kill Switch.");
         }
         static bool Contains(string outer, string inner) { return Cidr.Parse(outer).Contains(Cidr.Parse(inner)); }

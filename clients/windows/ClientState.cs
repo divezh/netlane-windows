@@ -178,6 +178,7 @@ namespace Netlane {
             Subscription source = Subscriptions.FirstOrDefault(sub => sub.Id == server.SubscriptionId);
             profile.DnsServers = DnsSettings.Normalize(source != null && source.ManagedDns != null ? source.ManagedDns : DnsServers);
             profile.LocalDomains = new List<string>(LocalDomains ?? new List<string>());
+            profile.BypassNetworks = source != null && source.ManagedBypass != null ? new List<string>(source.ManagedBypass) : new List<string>();
             profile.KillSwitch = KillSwitch;
             profile.AntiDpi = AntiDpi;
             profile.Validate();

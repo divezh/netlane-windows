@@ -18,6 +18,8 @@ namespace Netlane {
         public List<string> DnsServers { get; set; }
         // Domains of another VPN (an office over L2TP), resolved through its DNS during the session.
         public List<string> LocalDomains { get; set; }
+        // Networks the panel keeps out of the tunnel for every client.
+        public List<string> BypassNetworks { get; set; }
         public bool KillSwitch { get; set; }
         public Routing Routing { get; set; }
         // Display name from the tt:// link (tag 12); not used by the engine.
@@ -36,6 +38,7 @@ namespace Netlane {
             Routing.Validate();
             DnsServers = DnsSettings.Normalize(DnsServers);
             LocalDomains = Netlane.LocalDomains.Normalize(LocalDomains);
+            BypassNetworks = Coexistence.NormalizeBypass(BypassNetworks);
         }
         public static Profile Import(string input) {
             if (input == null || input.Length > 32768) throw new FormatException("Профиль слишком большой.");
@@ -130,7 +133,7 @@ namespace Netlane {
             if(DnsServers.Count>0)endpoint+="dns_upstreams = ["+String.Join(", ",DnsServers.Select(d=>Quote(d)))+"]\n";
             string listener;
             if (socksPort == 0) {
-                IEnumerable<string> excluded = Coexistence.BaseExcluded.Concat(coexist.Excluded);
+                IEnumerable<string> excluded = Coexistence.BaseExcluded.Concat(coexist.Excluded).Concat(BypassNetworks).Distinct();
                 listener = "[listener.tun]\ndevice_name = \"Netlane\"\nchange_system_dns = true\n" + IncludedRoutes + "\nexcluded_routes = [" + String.Join(", ", excluded.Select(Quote)) + "]\n";
                 // Patched engine (0004): direct traffic follows the system routes, so it reaches the
                 // other VPNs; their DNS servers pass the engine's DNS restriction.

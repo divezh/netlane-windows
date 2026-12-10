@@ -39,6 +39,22 @@ namespace Netlane {
             return result;
         }
 
+        // Networks the panel keeps out of every tunnel ("Сети мимо Netlane"): IPv4 of /8 and longer,
+        // in network form. Shorter ones would take most of the internet out of the VPN.
+        public const int MaxBypassNetworks = 64;
+        public static List<string> NormalizeBypass(IEnumerable<string> networks) {
+            List<string> result = new List<string>();
+            if (networks == null) return result;
+            foreach (string text in networks) {
+                Cidr network;
+                if (!Cidr.TryParse(text == null ? null : text.Trim(), out network) || network.Prefix < 8) throw new FormatException("Сеть мимо Netlane: IPv4-адрес или подсеть от /8 — " + text);
+                string value = network.ToString();
+                if (!result.Contains(value)) result.Add(value);
+            }
+            if (result.Count > MaxBypassNetworks) throw new FormatException("Не больше 64 сетей мимо Netlane.");
+            return result;
+        }
+
         // Ranges the Netlane tunnel never takes, whatever the other VPNs route.
         internal static readonly string[] BaseExcluded = { "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3" };
 
