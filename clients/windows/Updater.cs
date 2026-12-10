@@ -96,7 +96,9 @@ namespace Netlane {
                 try { using (Process parent = Process.GetProcessById(parentPid)) parent.WaitForExit(60000); } catch (Exception) { }
                 WaitForExit("Netlane", 30000); WaitForExit("trusttunnel_client", 30000);
                 Exception last = null;
-                for (int attempt = 0; attempt < 15; attempt++) {
+                // The engines of a running session may be elevated (no waiting on them from here) and stop
+                // within seconds after the app exits; route engines can take a little longer.
+                for (int attempt = 0; attempt < 45; attempt++) {
                     try { CopyTree(source, target); last = null; break; }
                     catch (IOException error) { last = error; } catch (UnauthorizedAccessException error) { last = error; }
                     System.Threading.Thread.Sleep(1000);

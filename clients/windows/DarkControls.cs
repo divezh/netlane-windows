@@ -93,6 +93,68 @@ namespace Netlane {
             page.Layout += delegate { arrange(); };
             page.Scroll += delegate { rail.Invalidate(); };
             page.MouseWheel += delegate { rail.Invalidate(); };
+            wheel = new WheelRouter(page, rail);
+            Application.AddMessageFilter(wheel);
+        }
+
+        readonly WheelRouter wheel;
+        protected override void Dispose(bool disposing) {
+            if (disposing) Application.RemoveMessageFilter(wheel);
+            base.Dispose(disposing);
+        }
+
+        // Windows sends the wheel to the focused control, not the one under the cursor: a text field
+        // with the focus kept the wheel and the page would not scroll. The wheel now goes to what is under
+        // the cursor; if that cannot scroll itself (a field with nothing to scroll, a card, a label), it
+        // scrolls the page.
+        sealed class WheelRouter : IMessageFilter {
+            const int WM_MOUSEWHEEL = 0x020A;
+            readonly Panel page;
+            readonly Control rail;
+            internal WheelRouter(Panel page, Control rail) { this.page = page; this.rail = rail; }
+
+            public bool PreFilterMessage(ref Message message) {
+                if (message.Msg != WM_MOUSEWHEEL || page.IsDisposed || !page.IsHandleCreated || !page.Visible) return false;
+                long l = message.LParam.ToInt64();
+                Point cursor = new Point((short)(l & 0xffff), (short)((l >> 16) & 0xffff));
+                Form form = page.FindForm();
+                if (form == null || Form.ActiveForm != form || !page.RectangleToScreen(page.ClientRectangle).Contains(cursor)) return false;
+                Control hovered = Control.FromChildHandle(WindowFromPoint(cursor));
+                if (hovered == null || !(hovered == page || page.Contains(hovered))) return false;
+                int delta = (short)((message.WParam.ToInt64() >> 16) & 0xffff);
+                for (Control control = hovered; control != null && control != page; control = control.Parent) {
+                    if (ScrollsItself(control, delta)) {
+                        if (control.Handle != message.HWnd) SendMessage(control.Handle, WM_MOUSEWHEEL, message.WParam, message.LParam);
+                        else return false;
+                        return true;
+                    }
+                }
+                if (!page.VerticalScroll.Visible) return true;
+                int lines = SystemInformation.MouseWheelScrollLines;
+                int step = lines < 0 ? page.ClientSize.Height : Math.Max(1, lines) * Math.Max(12, page.Font.Height);
+                int top = -page.AutoScrollPosition.Y - delta * step / 120;
+                int range = Math.Max(0, page.DisplayRectangle.Height - page.ClientSize.Height);
+                page.AutoScrollPosition = new Point(-page.AutoScrollPosition.X, Math.Max(0, Math.Min(range, top)));
+                rail.Invalidate();
+                return true;
+            }
+
+            // A list, or a text field whose text is taller than the field and not yet at the end in the
+            // wheel's direction, scrolls itself.
+            static bool ScrollsItself(Control control, int delta) {
+                if (control is ListBox) return true;
+                TextBox text = control as TextBox;
+                if (text == null || !text.Multiline || !text.IsHandleCreated) return false;
+                int lineHeight = Math.Max(1, text.Font.Height);
+                int lines = text.GetLineFromCharIndex(Math.Max(0, text.TextLength)) + 1;
+                int visible = Math.Max(1, text.ClientSize.Height / lineHeight);
+                if (lines <= visible) return false;
+                int first = (int)SendMessage(text.Handle, 0x00CE /* EM_GETFIRSTVISIBLELINE */, IntPtr.Zero, IntPtr.Zero);
+                return delta > 0 ? first > 0 : first + visible < lines;
+            }
+
+            [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+            [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
         }
 
         sealed class ScrollRail : Control {
