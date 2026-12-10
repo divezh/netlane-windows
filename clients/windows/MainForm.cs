@@ -47,12 +47,29 @@ namespace Netlane {
         // Second tunnels of the session (panel server routes) and the ones already reported down.
         List<string> routeNames = new List<string>();
         readonly HashSet<int> routesDown = new HashSet<int>();
+        // A route down shows under the status while the window is open and as a tray balloon while it is
+        // hidden (the balloon alone was never seen with the window on screen); it clears when the route is back.
+        string routeNote;
+        internal void RouteDown(int index) {
+            if (index < 0 || index >= routeNames.Count || !routesDown.Add(index)) return;
+            string text = RouteDownText(routeNames[index]);
+            if (trayMenu != null) trayMenu.Notify(Program.ProductName, text);
+            if (view == ConnectionView.Connected) { routeNote = text; Note(text); }
+        }
+        internal void RouteUp(int index) {
+            if (!routesDown.Remove(index)) return;
+            if (routeNote == null || stateNote != routeNote) return;
+            routeNote = routesDown.Count == 0 ? null : RouteDownText(routeNames[routesDown.First()]);
+            Note(routeNote ?? "");
+        }
+        internal string StatusNote { get { return stateNote; } }
+        internal void SetRoutesForTests(params string[] names) { routeNames = names.ToList(); routesDown.Clear(); routeNote = null; }
         internal static string RouteDownText(string name) {
             return "Маршрут через «" + name + "» недоступен: его сайты и программы не работают, пока сервер не ответит.";
         }
         void CaptureAttempt(Profile profile) {
             routeNames = profile.Routes == null ? new List<string>() : profile.Routes.Via.Select(v => v.Name ?? v.Server.Hostname).ToList();
-            routesDown.Clear();
+            routesDown.Clear(); routeNote = null;
             attemptServer = state.SelectedServerId;
             startedSettings = NetworkSettings(profile);
             attemptTransport = profile.Protocol == "http3" ? "HTTP/3" : "HTTP/2";
@@ -1263,8 +1280,8 @@ namespace Netlane {
                 if (IsDisposed) return;
                 if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = new TrafficMeter(new AdapterTraffic()); traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
                 else if (engineState.StartsWith("RECONNECTING")) { reconnectAttempts++; if (reconnectAttempts == 1) trayMenu.Notify(Program.ProductName, "Соединение потеряно, переподключаюсь"); int pause = 5; Int32.TryParse(engineState.IndexOf(':') >= 0 ? engineState.Substring(engineState.IndexOf(':') + 1) : "", out pause); retrySeconds = pause > 0 ? pause : 5; ApplyView(ConnectionView.Reconnecting, null, "Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); timer.Start(); tray.Text = Program.ProductName + " · Переподключение"; }
-                else if (engineState.StartsWith("ROUTE_ERROR:")) { int index; if (Int32.TryParse(engineState.Substring(12), out index) && index >= 0 && index < routeNames.Count && routesDown.Add(index)) trayMenu.Notify(Program.ProductName, RouteDownText(routeNames[index])); }
-                else if (engineState.StartsWith("ROUTE_CONNECTED:")) { int index; if (Int32.TryParse(engineState.Substring(16), out index)) routesDown.Remove(index); }
+                else if (engineState.StartsWith("ROUTE_ERROR:")) { int index; if (Int32.TryParse(engineState.Substring(12), out index)) RouteDown(index); }
+                else if (engineState.StartsWith("ROUTE_CONNECTED:")) { int index; if (Int32.TryParse(engineState.Substring(16), out index)) RouteUp(index); }
                 else if (engineState.StartsWith("OTHER_VPN:")) { string other = engineState.Substring(10); if (other != lastOtherVpn) trayMenu.Notify(Program.ProductName, OtherVpnText(other)); lastOtherVpn = other; }
                 else if (engineState == "ACCESS_DENIED") { RecordAttempt("сервер отклонил доступ"); accessDenied = true; Error(AccessDeniedText); tray.Text = Program.ProductName + " · Доступ закрыт"; }
                 else if (engineState == "KILL_SWITCH_ACTIVE") { failed = true; timer.Stop(); ApplyView(ConnectionView.KillSwitch, null, accessDenied ? "Доступ закрыт сервером. Нажмите «Отключиться», чтобы вернуть интернет." : "Нажмите «Отключиться», чтобы снять блокировку интернета."); tray.Text = Program.ProductName + " · Kill Switch"; trayMenu.Notify(Program.ProductName, accessDenied ? "Доступ закрыт сервером. Интернет заблокирован Kill Switch." : "Интернет заблокирован: Kill Switch удерживает защиту"); }
