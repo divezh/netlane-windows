@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -167,6 +168,8 @@ namespace Netlane {
             // The verified engine files stay open without write or delete sharing until the engine
             // exits: they cannot be swapped between the hash check and the start (EngineSpec.Hold).
             IDisposable engineFiles = null;
+            NetworkAddressChangedEventHandler addressChanged = null;
+            System.Threading.Timer routeRefresh = null;
             object outputLock = new object();
             using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous)) {
                 StreamWriter output = null;
@@ -196,12 +199,28 @@ namespace Netlane {
                         directory = Path.Combine(Path.GetTempPath(), "Netlane-" + Guid.NewGuid().ToString("N"));
                         Directory.CreateDirectory(directory, acl);
                         string config = Path.Combine(directory, SessionConfigName);
-                        string configText = request.Profile.EngineConfig(request.SocksPort);
+                        // Other VPNs that are up now keep their networks, DNS and connectivity (Kill Switch off).
+                        Coexistence coexist = request.SocksPort == 0 ? Coexistence.Detect() : new Coexistence();
+                        if (coexist.Active) {
+                            EngineLog.Write("coexist: other VPN " + coexist.Names + "; excluded " + (coexist.Excluded.Count == 0 ? "nothing" : String.Join(" ", coexist.Excluded)) + "; their DNS " + (coexist.DnsServers.Count == 0 ? "none" : String.Join(" ", coexist.DnsServers)));
+                            if (request.Profile.KillSwitch) EngineLog.Write("coexist: Kill Switch is off for this session, it would block " + coexist.Names);
+                            send("OTHER_VPN:" + (coexist.Names.Length > 120 ? coexist.Names.Substring(0, 120) : coexist.Names) + (request.Profile.KillSwitch ? ":killswitch" : ""));
+                        }
+                        string configText = request.Profile.EngineConfig(request.SocksPort, coexist);
                         File.WriteAllText(config, configText, new UTF8Encoding(false));
                         EngineLog.Write("session.toml (password masked):\n" + EngineLog.Mask(configText));
                         // The session must be able to reach its endpoint even when another VPN owns
                         // the default route; the exception is removed when the engine exits.
                         RouteException.Add(request.Profile);
+                        if (request.SocksPort == 0) {
+                            LocalDomains.Apply(request.Profile.LocalDomains, coexist.DnsServers);
+                            Profile routed = request.Profile;
+                            // Address changes come in bursts (our own adapter, Wi-Fi reconnects): act once they settle.
+                            routeRefresh = new System.Threading.Timer(delegate { try { RouteException.Refresh(routed); } catch (Exception error) { EngineLog.Write("route: refresh failed: " + error.Message); } });
+                            System.Threading.Timer refresh = routeRefresh;
+                            addressChanged = delegate { try { refresh.Change(2000, System.Threading.Timeout.Infinite); } catch (ObjectDisposedException) { } };
+                            NetworkChange.NetworkAddressChanged += addressChanged;
+                        }
                         engine = new Process { StartInfo = CreateEngineStartInfo(directory) };
                         DataReceivedEventHandler observe = delegate(object sender, DataReceivedEventArgs args) {
                             string line = args.Data;
@@ -239,7 +258,11 @@ namespace Netlane {
                     return 0;
                 } catch (Exception error) { EngineLog.Write("worker error: " + error); send("WORKER_ERROR"); return 1; }
                 finally {
+                    if (addressChanged != null) NetworkChange.NetworkAddressChanged -= addressChanged;
+                    // Wait for a refresh in flight, or it could put the route back after the session.
+                    if (routeRefresh != null) using (System.Threading.ManualResetEvent stopped = new System.Threading.ManualResetEvent(false)) { if (routeRefresh.Dispose(stopped)) stopped.WaitOne(15000); }
                     RouteException.Clear();
+                    LocalDomains.Clear();
                     if (started && !engine.HasExited) {
                         if (!signaled) Native.GenerateConsoleCtrlEvent(0, 0);
                         while (!engine.WaitForExit(1000)) send("STOP_FAILED");

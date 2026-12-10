@@ -85,6 +85,8 @@ namespace Netlane {
         public List<RuleSet> RuleSets { get; set; }
         public string SelectedRuleSetId { get; set; }
         public List<string> DnsServers { get; set; }
+        // Domains of another VPN (office over L2TP and the like): see LocalDomains.
+        public List<string> LocalDomains { get; set; }
         public List<Subscription> Subscriptions { get; set; }
         // DNS entries left out by the last Validate (they no longer pass the checks); not stored.
         [ScriptIgnore] internal List<string> DroppedDns { get; private set; }
@@ -137,6 +139,9 @@ namespace Netlane {
             if (SkippedUpdateVersion != null && (SkippedUpdateVersion.Length > 32 || !System.Version.TryParse(SkippedUpdateVersion, out skipped))) SkippedUpdateVersion = null;
             DroppedDns = new List<string>();
             DnsServers = DnsSettings.Sanitize(DnsServers, DroppedDns);
+            List<string> domains = new List<string>();
+            foreach (string entry in LocalDomains ?? new List<string>()) { try { domains.Add(Netlane.LocalDomains.NormalizeEntry(entry)); } catch (FormatException) { DroppedDns.Add(entry ?? ""); } }
+            LocalDomains = domains.GroupBy(Netlane.LocalDomains.Domain).Select(g => g.First()).Take(Netlane.LocalDomains.Maximum).ToList();
             EnsureBuiltin();
             if (Servers.Count > MaxServers) throw new FormatException("Не больше 50 серверов.");
             if (RuleSets.Count > MaxRuleSets) throw new FormatException("Не больше 20 наборов правил.");
@@ -172,6 +177,7 @@ namespace Netlane {
             profile.Routing = SelectedRuleSet.Routing.Copy();
             Subscription source = Subscriptions.FirstOrDefault(sub => sub.Id == server.SubscriptionId);
             profile.DnsServers = DnsSettings.Normalize(source != null && source.ManagedDns != null ? source.ManagedDns : DnsServers);
+            profile.LocalDomains = new List<string>(LocalDomains ?? new List<string>());
             profile.KillSwitch = KillSwitch;
             profile.AntiDpi = AntiDpi;
             profile.Validate();

@@ -16,6 +16,8 @@ namespace Netlane {
         public string Protocol { get; set; }
         public bool AntiDpi { get; set; }
         public List<string> DnsServers { get; set; }
+        // Domains of another VPN (an office over L2TP), resolved through its DNS during the session.
+        public List<string> LocalDomains { get; set; }
         public bool KillSwitch { get; set; }
         public Routing Routing { get; set; }
         // Display name from the tt:// link (tag 12); not used by the engine.
@@ -33,6 +35,7 @@ namespace Netlane {
             if (Routing == null) Routing = new Routing();
             Routing.Validate();
             DnsServers = DnsSettings.Normalize(DnsServers);
+            LocalDomains = Netlane.LocalDomains.Normalize(LocalDomains);
         }
         public static Profile Import(string input) {
             if (input == null || input.Length > 32768) throw new FormatException("Профиль слишком большой.");
@@ -110,18 +113,40 @@ namespace Netlane {
             try { string result = Json.Deserialize<string>(value); if (result == null) throw new FormatException(); return result; }
             catch (Exception) { throw new FormatException("Повреждённая строка TOML."); }
         }
-        public string EngineConfig(int socksPort) {
+        // Ranges the tunnel takes: all IPv4 and global IPv6. The endpoint has no IPv6 (has_ipv6 = false),
+        // so IPv6 that reaches the tunnel is dropped and applications fall back to IPv4 instead of
+        // leaving past the VPN.
+        internal const string IncludedRoutes = "included_routes = [\"0.0.0.0/0\", \"2000::/3\"]";
+
+        public string EngineConfig(int socksPort) { return EngineConfig(socksPort, null); }
+
+        // coexist: other VPNs found at connect time. Their networks stay out of the tunnel, their DNS
+        // stays reachable and Kill Switch is not applied for the session, since it would cut them off.
+        public string EngineConfig(int socksPort, Coexistence coexist) {
             Validate();
             if (socksPort != 0 && (socksPort < 1024 || socksPort > 65535)) throw new FormatException("Неверный тестовый порт.");
+            if (coexist == null) coexist = new Coexistence();
             string endpoint = "[endpoint]\nhostname = " + Quote(Hostname) + "\naddresses = [" + Quote(Address) + "]\nhas_ipv6 = false\nusername = " + Quote(Username) + "\npassword = " + Quote(Password) + "\nskip_verification = false\nupstream_protocol = " + Quote(Protocol) + "\nanti_dpi = " + (AntiDpi ? "true" : "false") + "\n";
             if(DnsServers.Count>0)endpoint+="dns_upstreams = ["+String.Join(", ",DnsServers.Select(d=>Quote(d)))+"]\n";
-            string listener = socksPort == 0 ? "[listener.tun]\ndevice_name = \"Netlane\"\nchange_system_dns = true\nincluded_routes = [\"0.0.0.0/0\"]\nexcluded_routes = [\"0.0.0.0/8\", \"10.0.0.0/8\", \"169.254.0.0/16\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"224.0.0.0/3\"]\n" : "[listener.socks]\naddress = \"127.0.0.1:" + socksPort + "\"\n";
+            string listener;
+            if (socksPort == 0) {
+                IEnumerable<string> excluded = Coexistence.BaseExcluded.Concat(coexist.Excluded);
+                listener = "[listener.tun]\ndevice_name = \"Netlane\"\nchange_system_dns = true\n" + IncludedRoutes + "\nexcluded_routes = [" + String.Join(", ", excluded.Select(Quote)) + "]\n";
+                // Patched engine (0004): direct traffic follows the system routes, so it reaches the
+                // other VPNs; their DNS servers pass the engine's DNS restriction.
+                if (EngineSpec.SupportsApplications) {
+                    List<string> dnsAllowed = Netlane.LocalDomains.AllServers(LocalDomains, coexist.DnsServers).Union(coexist.DnsServers).ToList();
+                    listener += "bypass_routing = \"system\"\n";
+                    if (dnsAllowed.Count > 0) listener += "dns_allowed = [" + String.Join(", ", dnsAllowed.Select(Quote)) + "]\n";
+                }
+            } else listener = "[listener.socks]\naddress = \"127.0.0.1:" + socksPort + "\"\n";
             if (Routing.Applications.Count > 0 && !EngineSpec.SupportsApplications) throw new FormatException("Для правил приложений нужна сборка Netlane с расширенным движком.");
             if (Routing.Applications.Any(a => a.Name != null) && !EngineSpec.SupportsApplicationNames) throw new FormatException("Правила по имени процесса .exe поддерживаются только в последней сборке Netlane. Обновите полный комплект или используйте выбор приложения по пути.");
             // With DNS servers set (by the user or the panel) the patched engine sends every query to them through the
             // VPN; otherwise names outside the rule set, applications' lookups included, go to the home resolver.
             string dnsEverywhere = DnsServers.Count > 0 && EngineSpec.SupportsApplications ? "dns_all_through_vpn = true\n" : "";
-            return "loglevel = \"info\"\nkillswitch_enabled = " + (socksPort == 0 && KillSwitch ? "true" : "false") + "\n" + dnsEverywhere + Routing.EngineConfig() + endpoint + listener;
+            bool killSwitch = socksPort == 0 && KillSwitch && !coexist.Active;
+            return "loglevel = \"info\"\nkillswitch_enabled = " + (killSwitch ? "true" : "false") + "\n" + dnsEverywhere + Routing.EngineConfig() + endpoint + listener;
         }
         static string Quote(string value) { return Json.Serialize(value); }
         public string Serialize() { Validate(); string value=Json.Serialize(this);if(Utf8.GetByteCount(value)>30000)throw new FormatException("Список правил слишком большой для профиля. Сократите длинные домены или пути приложений.");return value; }
