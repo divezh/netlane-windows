@@ -177,6 +177,21 @@ namespace Netlane {
             state.ApplyFeed(sub.Id,SubscriptionFeed.Parse(onlyMain.Substring(0,onlyMain.Length-1)+",\"client_settings\":{\"version\":1,\"revision\":4,\"dns_servers\":null,\"rule_sets\":[],\"server_routes\":"+routes+"}}"),null);
             Check(state.SessionProfile().Routes.Via.Count==0&&state.SessionProfile().Routes.VpnDestinations.SequenceEqual(new[]{"bank.example"}),"A route to an absent server is skipped.");
             Check(MainForm.RouteDownText("Node B").Contains("Node B"),"The user is told which route is down.");
+            // A dropped route server without an error line (a reboot): reported once the grace runs out, a blip is not.
+            List<string> events=new List<string>();
+            using(RouteWatch watch=new RouteWatch(2,e=>{lock(events)events.Add(e);},300)){
+                watch.Line("10.12.2026 23:45:00.128462 INFO  [1] TRUSTTUNNEL_CLIENT_APP operator (): Waiting recovery: to next=1000ms error=1 Health check has timed out");
+                System.Threading.Thread.Sleep(100);
+                watch.Line("10.12.2026 23:45:02.727863 INFO  [1] TRUSTTUNNEL_CLIENT_APP operator (): Successfully connected to endpoint");
+                System.Threading.Thread.Sleep(500);
+                lock(events)Check(events.SequenceEqual(new[]{"ROUTE_CONNECTED:2"}),"A short blip raises no notice: "+String.Join(",",events));
+                watch.Line("10.12.2026 23:46:00.000000 INFO  [1] TRUSTTUNNEL_CLIENT_APP operator (): Waiting recovery: to next=1000ms error=1 Health check has timed out");
+                watch.Line("10.12.2026 23:46:01.000000 INFO  [1] TRUSTTUNNEL_CLIENT_APP operator (): Waiting recovery: to next=2000ms error=1 Health check has timed out");
+                System.Threading.Thread.Sleep(700);
+                lock(events)Check(events.SequenceEqual(new[]{"ROUTE_CONNECTED:2","ROUTE_ERROR:2"}),"A route server gone for longer is reported once: "+String.Join(",",events));
+                watch.Line("10.12.2026 23:46:05.000000 ERROR [1] TRUSTTUNNEL_CLIENT_APP connect: Error: 5 Authorization Required");
+                lock(events)Check(events.Last()=="ROUTE_ERROR:2"&&events.Count==3,"Errors report at once.");
+            }
         }
         static bool Contains(string outer, string inner) { return Cidr.Parse(outer).Contains(Cidr.Parse(inner)); }
 
