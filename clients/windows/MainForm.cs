@@ -54,18 +54,22 @@ namespace Netlane {
             if (index < 0 || index >= routeNames.Count || !routesDown.Add(index)) return;
             string text = RouteDownText(routeNames[index]);
             if (trayMenu != null) trayMenu.Notify(Program.ProductName, text);
-            if (view == ConnectionView.Connected) { routeNote = text; Note(text); }
+            if (view == ConnectionView.Connected) { routeNote = RouteNoteText(routeNames[index]); Note(routeNote); }
         }
         internal void RouteUp(int index) {
             if (!routesDown.Remove(index)) return;
             if (routeNote == null || stateNote != routeNote) return;
-            routeNote = routesDown.Count == 0 ? null : RouteDownText(routeNames[routesDown.First()]);
+            routeNote = routesDown.Count == 0 ? null : RouteNoteText(routeNames[routesDown.Min()]);
             Note(routeNote ?? "");
         }
         internal string StatusNote { get { return stateNote; } }
         internal void SetRoutesForTests(params string[] names) { routeNames = names.ToList(); routesDown.Clear(); routeNote = null; }
         internal static string RouteDownText(string name) {
             return "Маршрут через «" + name + "» недоступен: его сайты и программы не работают, пока сервер не ответит.";
+        }
+        // The line under the status is one line wide: the short form; the balloon keeps the full one.
+        internal static string RouteNoteText(string name) {
+            return "Маршрут через «" + name + "» не работает";
         }
         void CaptureAttempt(Profile profile) {
             routeNames = profile.Routes == null ? new List<string>() : profile.Routes.Via.Select(v => v.Name ?? v.Server.Hostname).ToList();

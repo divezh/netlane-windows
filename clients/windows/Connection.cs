@@ -105,6 +105,15 @@ namespace Netlane {
         internal static void Write(string line) {
             lock (Gate) { try { File.AppendAllText(Path, DateTime.Now.ToString("HH:mm:ss.fff") + " " + line + "\n"); } catch (IOException) {} catch (UnauthorizedAccessException) {} }
         }
+        // Diagnostics only: an empty file «engine-debug» next to engine.log turns the engines' log to debug
+        // for the next sessions. Debug lines may carry request headers: Basic credentials are cut out.
+        internal static bool Debug { get { try { return File.Exists(System.IO.Path.Combine(ProfileStore.DataDirectory, "engine-debug")); } catch (Exception) { return false; } } }
+        internal static string Level(string config, bool debug) {
+            const string info = "loglevel = \"info\"";
+            return debug && config.StartsWith(info, StringComparison.Ordinal) ? "loglevel = \"debug\"" + config.Substring(info.Length) : config;
+        }
+        static readonly Regex Credentials = new Regex(@"(?i)(authorization:\s*basic\s+)[A-Za-z0-9+/=_-]+", RegexOptions.Compiled);
+        internal static string Scrub(string line) { return line == null ? null : Credentials.Replace(line, "$1***"); }
         internal static string Mask(string config) {
             string[] lines = config.Split('\n');
             for (int i = 0; i < lines.Length; i++) { int equals = lines[i].IndexOf('='); if (equals > 0 && lines[i].Substring(0, equals).Trim() == "password") lines[i] = "password = \"***\""; }
@@ -228,6 +237,8 @@ namespace Netlane {
                         // Panel server routes: one more engine per route server, a SOCKS5 proxy on the loopback
                         // that the main engine hands those sites and programs to. Their endpoints stay out of
                         // the main tunnel, or their tunnels would run inside it.
+                        bool debug = EngineLog.Debug;
+                        if (debug) EngineLog.Write("worker: engine-debug is present, the engines log at debug level");
                         SessionRoutes routes = request.Profile.Routes ?? new SessionRoutes();
                         List<string> viaEndpoints = new List<string>();
                         for (int i = 0; i < routes.Via.Count; i++) {
@@ -236,12 +247,12 @@ namespace Netlane {
                             List<IPAddress> addresses = RouteException.EndpointAddresses(via.Server);
                             viaEndpoints.AddRange(addresses.Select(a => a.ToString()));
                             string viaName = "via-" + i + ".toml";
-                            string viaText = via.EngineConfig();
+                            string viaText = EngineLog.Level(via.EngineConfig(), debug);
                             File.WriteAllText(Path.Combine(directory, viaName), viaText, new UTF8Encoding(false));
                             viaConfigs.Add(Path.Combine(directory, viaName));
                             EngineLog.Write("route " + i + " «" + via.Name + "»: " + via.Destinations.Count + " sites, " + via.Applications.Count + " programs, endpoint " + (addresses.Count == 0 ? "unresolved" : String.Join(" ", addresses)) + "\n" + EngineLog.Mask(viaText));
                         }
-                        string configText = request.Profile.EngineConfig(request.SocksPort, coexist, viaEndpoints.Distinct());
+                        string configText = EngineLog.Level(request.Profile.EngineConfig(request.SocksPort, coexist, viaEndpoints.Distinct()), debug);
                         File.WriteAllText(config, configText, new UTF8Encoding(false));
                         EngineLog.Write("session.toml (password masked):\n" + EngineLog.Mask(configText));
                         // The session must be able to reach its endpoint even when another VPN owns
@@ -268,7 +279,7 @@ namespace Netlane {
                             routeWatches.Add(health);
                             DataReceivedEventHandler watch = delegate(object sender, DataReceivedEventArgs args) {
                                 if (args.Data == null) return;
-                                EngineLog.Write("route " + index + ": " + args.Data);
+                                EngineLog.Write("route " + index + ": " + EngineLog.Scrub(args.Data));
                                 health.Line(args.Data);
                             };
                             second.OutputDataReceived += watch; second.ErrorDataReceived += watch;
@@ -279,7 +290,7 @@ namespace Netlane {
                         DataReceivedEventHandler observe = delegate(object sender, DataReceivedEventArgs args) {
                             string line = args.Data;
                             if (line == null) return;
-                            EngineLog.Write("engine: " + line);
+                            EngineLog.Write("engine: " + EngineLog.Scrub(line));
                             if (line.Contains("Successfully connected to endpoint")) send("CONNECTED");
                             else if (line.Contains("Waiting recovery:")) send("RECONNECTING:" + RecoverySeconds(line));
                             else if (line.Contains("Kill switch active; awaiting explicit stop")) send("KILL_SWITCH_ACTIVE");
