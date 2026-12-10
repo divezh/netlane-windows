@@ -2,7 +2,7 @@
 # upstream/ (0001 — application routing and kill-switch retention, 0003 — dns_all_through_vpn,
 # 0004 — direct traffic by the system routes and DNS of other VPNs, 0006 — [[via]] targets: destinations and
 # applications handed to local SOCKS5 proxies of other engines, for the panel's routes through other servers;
-# 0007 — the direct upstream stays available beside a VPN that owns the default route, such as L2TP).
+# 0007 — bypass routing by the system routes also before the tunnel is up, beside L2TP).
 # Runs in a Visual Studio developer shell (x64). Output: research/windows-client/cmake-build-msvc-relwithdebinfo/
 # trusttunnel/trusttunnel_client.exe — the path build.ps1 takes the routed engine from.
 # Build and tests use the same upstream Makefile/presets as local builds.
