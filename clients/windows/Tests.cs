@@ -123,6 +123,36 @@ namespace Netlane {
             Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
             Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
         }
+        // The worker stops engines with Ctrl+C on its console and must survive its own signal. 0.9.7–0.9.8
+        // made itself immune with SetConsoleCtrlHandler(NULL, TRUE) before starting the engines: that flag is
+        // inherited, so no engine stopped and disconnect and updates hung. A child started after the worker's
+        // own setup must still stop on the signal.
+        static void ConsoleStopTests() {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+            Native.FreeConsole();
+            Check(Native.AllocConsole(), "A test console for the stop signal.");
+            try {
+                Native.ShowWindow(Native.GetConsoleWindow(), 0);
+                Worker.PrepareStopSignal();
+                ProcessStartInfo info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "PING.EXE"), "-n 60 127.0.0.1") {
+                    UseShellExecute = false, CreateNoWindow = false, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (Process child = Process.Start(info)) {
+                    child.BeginOutputReadLine(); child.BeginErrorReadLine();
+                    System.Threading.Thread.Sleep(1000);
+                    Check(Native.GenerateConsoleCtrlEvent(0, 0), "The stop signal is sent.");
+                    bool stopped = child.WaitForExit(10000);
+                    if (!stopped) { try { child.Kill(); } catch (Exception) { } }
+                    Check(stopped, "A process the worker starts stops on its Ctrl+C.");
+                }
+                System.Threading.Thread.Sleep(300);
+                Check(true, "The worker survives its own stop signal.");
+            } finally {
+                Worker.ReleaseStopSignal();
+                Native.FreeConsole();
+            }
+        }
+
         // Panel server routes: sites and programs through a chosen server of the subscription (patch 0006).
         static void ServerRouteTests() {
             string servers=Feed(6,new[]{"main","Main","NL",NodeLink("203.0.113.10","password-12345",null)},new[]{"node-b","Node B","DE",NodeLink("198.51.100.20","password-67890",null)});
@@ -1243,6 +1273,7 @@ namespace Netlane {
                 CoexistTests();
                 ProxyModeTests();
                 ServerRouteTests();
+                ConsoleStopTests();
                 StateTests();
                 SubscriptionTests();
                 SubscriptionUiTests();

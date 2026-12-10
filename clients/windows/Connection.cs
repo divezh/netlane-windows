@@ -122,6 +122,8 @@ namespace Netlane {
         [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr window, int command);
         [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
         [DllImport("kernel32.dll")] internal static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+        internal delegate bool ConsoleHandler(uint controlType);
+        [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool SetConsoleCtrlHandler(ConsoleHandler handler, bool add);
         [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool GenerateConsoleCtrlEvent(uint control, uint group);
         internal static bool IsAdmin() { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
     }
@@ -162,6 +164,12 @@ namespace Netlane {
             if (match.Success && Int32.TryParse(match.Groups[1].Value, out milliseconds) && milliseconds > 0) return Math.Max(1, milliseconds / 1000);
             return 5;
         }
+        // Kept in a static field: the console calls it from its own thread for the life of the worker.
+        static readonly Native.ConsoleHandler IgnoreStop = delegate(uint controlType) { return true; };
+        internal static void PrepareStopSignal() {
+            if (!Native.SetConsoleCtrlHandler(IgnoreStop, true)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        internal static void ReleaseStopSignal() { Native.SetConsoleCtrlHandler(IgnoreStop, false); }
         static bool Exited(Process process) { try { return process.HasExited; } catch (InvalidOperationException) { return true; } }
         internal static int Run(string name, int parentId) {
             if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"\ANetlane-[0-9a-f]{32}\z")) return 2;
@@ -248,8 +256,10 @@ namespace Netlane {
                             addressChanged = delegate { try { refresh.Change(2000, System.Threading.Timeout.Infinite); } catch (ObjectDisposedException) { } };
                             NetworkChange.NetworkAddressChanged += addressChanged;
                         }
-                        // The worker ignores the console stop signal from here on; it is meant for the engines.
-                        Native.SetConsoleCtrlHandler(IntPtr.Zero, true);
+                        // The worker must outlive the stop signal it sends to the engines. A handler routine, unlike
+                        // SetConsoleCtrlHandler(NULL, TRUE), is not inherited: the engines started below still stop
+                        // on Ctrl+C. (0.9.7–0.9.8 set the inherited "ignore" flag here, and no engine stopped.)
+                        PrepareStopSignal();
                         for (int i = 0; i < routes.Via.Count; i++) {
                             int index = i;
                             Process second = new Process { StartInfo = CreateEngineStartInfo(directory, Path.GetFileName(viaConfigs[i])) };
