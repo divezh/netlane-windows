@@ -211,8 +211,8 @@ namespace Netlane {
                         EngineLog.Write("session.toml (password masked):\n" + EngineLog.Mask(configText));
                         // The session must be able to reach its endpoint even when another VPN owns
                         // the default route; the exception is removed when the engine exits.
-                        RouteException.Add(request.Profile);
                         if (request.SocksPort == 0) {
+                            RouteException.Add(request.Profile);
                             LocalDomains.Apply(request.Profile.LocalDomains, coexist.DnsServers);
                             Profile routed = request.Profile;
                             // Address changes come in bursts (our own adapter, Wi-Fi reconnects): act once they settle.

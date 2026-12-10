@@ -108,6 +108,21 @@ namespace Netlane {
             Check(fed.Subscriptions[0].ManagedBypass.Count==2,"Stored bypass networks survive validation.");
             Check(MainForm.OtherVpnText("Офис:killswitch").Contains("Офис")&&MainForm.OtherVpnText("Офис:killswitch").Contains("Kill Switch")&&!MainForm.OtherVpnText("wg0").Contains("Kill Switch"),"The user is told about the other VPN and Kill Switch.");
         }
+        // SOCKS5 instead of the system tunnel, for Throne and other programs with their own routing.
+        static void ProxyModeTests() {
+            ClientState state=ClientState.CreateEmpty();
+            Check(!state.ProxyMode&&state.ProxyPort==ClientState.DefaultProxyPort&&state.SessionSocksPort==0,"The system tunnel stays the default.");
+            state.ProxyMode=true;Check(state.SessionSocksPort==ClientState.DefaultProxyPort,"Proxy mode listens on its port.");
+            state.ProxyPort=80;state.Validate();Check(!state.ProxyMode&&state.ProxyPort==ClientState.DefaultProxyPort,"A privileged or broken port falls back to the tunnel and the default port.");
+            Check(!ClientState.ValidProxyPort(1023)&&ClientState.ValidProxyPort(1024)&&ClientState.ValidProxyPort(65535)&&!ClientState.ValidProxyPort(65536),"Proxy port range.");
+            string stored=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(ClientState.CreateEmpty()).Replace("\"ProxyPort\":"+ClientState.DefaultProxyPort,"\"ProxyPort\":0");
+            ClientState older=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<ClientState>(stored);older.Validate();
+            Check(older.ProxyPort==ClientState.DefaultProxyPort&&!older.ProxyMode,"State from an older version gets the default port.");
+            Profile profile=Profile.Import(Fixture);profile.KillSwitch=true;
+            string config=profile.EngineConfig(ClientState.DefaultProxyPort);
+            Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
+            Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
+        }
         static bool Contains(string outer, string inner) { return Cidr.Parse(outer).Contains(Cidr.Parse(inner)); }
 
         static void DnsTests() {
@@ -156,6 +171,10 @@ namespace Netlane {
                 TextBox domains=AllControls(settings).OfType<TextBox>().First(c=>c.AccessibleName=="Домены другого VPN");
                 domains.Text="Corp.Local\r\nlan.example=10.0.0.53";Check(settings.SaveDns()&&host.Value.LocalDomains.SequenceEqual(new[]{"corp.local","lan.example=10.0.0.53"}),"Local domains save with DNS.");
                 domains.Text="corp local";Check(!settings.SaveDns()&&host.Value.LocalDomains.Count==2,"Invalid local domain leaves the previous list.");
+                TextBox port=AllControls(settings).OfType<TextBox>().First(c=>c.AccessibleName=="Порт прокси SOCKS5");
+                Check(port.Text==ClientState.DefaultProxyPort.ToString()&&AllControls(settings).OfType<ToggleSwitch>().Any(t=>t.Text=="Прокси SOCKS5 вместо системного VPN"),"Proxy mode toggle and port are on the connection page.");
+                port.Text="70000";Check(host.Value.ProxyPort==ClientState.DefaultProxyPort,"Invalid proxy port is not saved.");
+                port.Text="3090";Check(host.Value.ProxyPort==3090,"A valid proxy port is saved.");
             }
         }
 
@@ -1152,6 +1171,7 @@ namespace Netlane {
                 Check(MainForm.AccessDeniedText.Contains("администратор"), "The access denial points the user to the administrator.");
                 DnsTests();
                 CoexistTests();
+                ProxyModeTests();
                 StateTests();
                 SubscriptionTests();
                 SubscriptionUiTests();

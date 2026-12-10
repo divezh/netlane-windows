@@ -65,6 +65,9 @@ namespace Netlane {
         Control[] liveOnly, idleOnly;
         PublicIp publicIp;
         bool ipThroughVpn, ipChecking, ipFailed;
+        // The SOCKS port of the running session, 0 for the system tunnel.
+        int sessionProxyPort;
+        internal static string ProxyNote(int port) { return "Прокси SOCKS5 127.0.0.1:" + port + ": укажите его в Throne или другой программе. Трафик остальных программ идёт мимо Netlane."; }
         int ipGeneration;
         // «Авто»: the transport being tried for this start, whether the other one was tried already, and a watch.
         string autoAttempt;
@@ -573,7 +576,8 @@ namespace Netlane {
             ipChecking = true; ipFailed = false; RefreshNetwork();
             if (delayMs > 0) await Task.Delay(delayMs);
             if (generation != ipGeneration || IsDisposed) return;
-            bool throughVpn = view == ConnectionView.Connected;
+            // In proxy mode this check, like every program not set to use the proxy, goes direct.
+            bool throughVpn = view == ConnectionView.Connected && sessionProxyPort == 0;
             try {
                 PublicIp result = null;
                 // Right after connecting the network is still settling: one quiet retry before reporting a failure.
@@ -972,7 +976,7 @@ namespace Netlane {
                         BeginAuto(false);
                         Profile nextProfile = state.SessionProfile();
                         CaptureAttempt(nextProfile);
-                        await connection.StartAsync(nextProfile, true, 0);
+                        sessionProxyPort = state.SessionSocksPort; await connection.StartAsync(nextProfile, sessionProxyPort == 0, sessionProxyPort);
                     } catch (Exception error) { DropPending(); EngineLog.Write("switch failed: " + error); Error("Не удалось переключиться: " + error.Message); return; }
                     finally { busy = false; ControlsEnabled(); }
                 }
@@ -1236,8 +1240,8 @@ namespace Netlane {
             if (session.Routing.Applications.Count > 0 && !EngineSpec.SupportsApplications) { Error("Эта сборка не поддерживает правила приложений. Используйте полный комплект Netlane Connect."); return; }
             CaptureAttempt(session);
             string startedServer = state.SelectedServerId, startedSet = state.SelectedRuleSet.Id;
-            busy = true; failed = false; accessDenied = false; reconnectAttempts = 0; retrySeconds = 0; ApplyView(ConnectionView.Connecting, null, "Подтвердите запрос Windows на запуск VPN."); ControlsEnabled();
-            try { await connection.StartAsync(session, true, 0); if (view == ConnectionView.Connecting) Note("Ожидаем подтверждения от VPN-сервера…"); }
+            busy = true; failed = false; accessDenied = false; reconnectAttempts = 0; retrySeconds = 0; ApplyView(ConnectionView.Connecting, null, state.ProxyMode ? "Запускаю прокси SOCKS5…" : "Подтвердите запрос Windows на запуск VPN."); ControlsEnabled();
+            try { sessionProxyPort = state.SessionSocksPort; await connection.StartAsync(session, sessionProxyPort == 0, sessionProxyPort); if (view == ConnectionView.Connecting) Note("Ожидаем подтверждения от VPN-сервера…"); }
             catch (System.ComponentModel.Win32Exception error) { Error(error.NativeErrorCode == 1223 ? "Запрос прав администратора отменён. VPN не включён." : "Не удалось запустить VPN. Распакуйте приложение заново."); }
             catch (Exception error) { EngineLog.Write("connect failed: " + error); Error("Не удалось запустить движок: " + error.Message); }
             finally { busy = false; ControlsEnabled(); }
@@ -1297,6 +1301,7 @@ namespace Netlane {
             int generation = ++tunnelCheck;
             await Task.Delay(2500);
             if (IsDisposed || generation != tunnelCheck || !connection.Active) return;
+            if (sessionProxyPort != 0) { Note(ProxyNote(sessionProxyPort)); return; }
             string problem = TunnelProblem();
             if (problem == null) return;
             EngineLog.Write("tunnel: " + problem);
