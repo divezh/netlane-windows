@@ -845,7 +845,7 @@ namespace Netlane {
         void SaveState() {
             if (previewOnly) return;
             SyncAutostart();
-            try { StateStore.Save(dataDirectory, state); } catch (Exception error) { EngineLog.Write("state save failed: " + error.Message); Error("Не удалось сохранить настройки."); }
+            try { StateStore.Save(dataDirectory, state); } catch (Exception error) { EngineLog.Write("state save failed: " + error.GetType().Name + ": " + error.Message); Error("Не удалось сохранить настройки: " + error.Message); }
         }
 
         // «Проверить пинг»: every server in parallel; the table and the «Серверы» page show the results.

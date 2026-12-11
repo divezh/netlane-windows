@@ -102,8 +102,17 @@ namespace Netlane {
                 } catch (IOException) {} catch (UnauthorizedAccessException) {}
             }
         }
+        // The app and the elevated worker append to the same file: a write that meets the other one's
+        // open handle is retried briefly instead of being lost (the reason of a failure went missing so).
         internal static void Write(string line) {
-            lock (Gate) { try { File.AppendAllText(Path, DateTime.Now.ToString("HH:mm:ss.fff") + " " + line + "\n"); } catch (IOException) {} catch (UnauthorizedAccessException) {} }
+            string text = DateTime.Now.ToString("HH:mm:ss.fff") + " " + line + "\n";
+            lock (Gate) {
+                for (int attempt = 1; attempt <= 5; attempt++) {
+                    try { File.AppendAllText(Path, text); return; }
+                    catch (IOException) { System.Threading.Thread.Sleep(15); }
+                    catch (UnauthorizedAccessException) { return; }
+                }
+            }
         }
         // Diagnostics only: an empty file «engine-debug» next to engine.log turns the engines' log to debug
         // for the next sessions. Debug lines may carry request headers: Basic credentials are cut out.

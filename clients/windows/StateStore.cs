@@ -92,7 +92,12 @@ namespace Netlane {
             string path = Path.Combine(dataDirectory, FileName), temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(sealedBytes, 0, sealedBytes.Length); stream.Flush(true); }
-                if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                // Another process may hold state.bin for a moment (an antivirus scan, a second copy of the
+                // app reading it): a sharing violation is retried for about a second before giving up.
+                for (int attempt = 1; ; attempt++) {
+                    try { if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path); break; }
+                    catch (IOException) { if (attempt >= 10) throw; System.Threading.Thread.Sleep(100); }
+                }
             } finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
     }
