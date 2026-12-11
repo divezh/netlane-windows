@@ -358,7 +358,7 @@ namespace Netlane {
             footer.Paint += delegate(object sender, PaintEventArgs args) { using (Pen line = new Pen(Theme.Line)) args.Graphics.DrawLine(line, 0, 4, footer.Width, 4); };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             Label version = new Label { Text = "v" + Program.Version, AutoSize = true, Font = Theme.Font(Theme.CaptionSize), ForeColor = Theme.Faint, Anchor = AnchorStyles.Left, Margin = new Padding(0) };
-            footerNote = new Label { Text = "", AutoSize = true, Font = Theme.Font(Theme.CaptionSize), ForeColor = Theme.Faint, Anchor = AnchorStyles.Right, Margin = new Padding(0) };
+            footerNote = new Label { Text = "", Visible = false, AutoSize = true, Font = Theme.Font(Theme.CaptionSize), ForeColor = Theme.Faint, Anchor = AnchorStyles.Right, Margin = new Padding(0) };
             footer.Controls.Add(applySettings, 1, 0);
             applySettings.LinkClicked += async delegate {
                 if (view != ConnectionView.Connected || busy || switching) return;
@@ -955,6 +955,7 @@ namespace Netlane {
                     footerNote.ForeColor = Theme.Accent;
                     footerNote.Cursor = Cursors.Hand;
                     footerNote.Tag = update;
+                    footerNote.Visible = true;
                     return;
                 }
             }
@@ -962,6 +963,8 @@ namespace Netlane {
             footerNote.Text = attention ? "Скопировать журнал" : "";
             footerNote.ForeColor = attention ? Theme.Accent : Theme.Faint;
             footerNote.Cursor = attention ? Cursors.Hand : Cursors.Default;
+            // Nothing to say: no empty label at the edge of the footer.
+            footerNote.Visible = attention;
         }
         void CopyEngineLog() {
             try {
