@@ -111,13 +111,13 @@ namespace Netlane {
             return From(byIndex.Values);
         }
 
-        struct RouteRow { public string Destination; public int Index; }
+        internal struct RouteRow { public string Destination; public int Index; public int Metric; }
 
         [DllImport("iphlpapi.dll")] static extern int GetIpForwardTable(IntPtr table, ref int size, bool order);
 
         // MIB_IPFORWARDTABLE: a count, then rows of 14 DWORDs (destination, mask, policy, next hop,
         // interface index, ...). Addresses are in network order.
-        static List<RouteRow> RouteTable() {
+        internal static List<RouteRow> RouteTable() {
             List<RouteRow> rows = new List<RouteRow>();
             int size = 0;
             GetIpForwardTable(IntPtr.Zero, ref size, false);
@@ -129,8 +129,8 @@ namespace Netlane {
                 for (int i = 0; i < count; i++) {
                     IntPtr row = buffer + 4 + i * 56;
                     uint destination = (uint)Marshal.ReadInt32(row), mask = (uint)Marshal.ReadInt32(row + 4);
-                    int index = Marshal.ReadInt32(row + 16);
-                    rows.Add(new RouteRow { Destination = new IPAddress(destination) + "/" + Cidr.PrefixOf(mask), Index = index });
+                    int index = Marshal.ReadInt32(row + 16), metric = Marshal.ReadInt32(row + 36);
+                    rows.Add(new RouteRow { Destination = new IPAddress(destination) + "/" + Cidr.PrefixOf(mask), Index = index, Metric = metric });
                 }
             } finally { Marshal.FreeHGlobal(buffer); }
             return rows;

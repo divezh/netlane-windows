@@ -60,11 +60,11 @@ namespace Netlane {
             return Resolve(host);
         }
 
-        // The physical adapter that carries the real internet: an Ethernet or Wi-Fi link, up,
-        // with an IPv4 default gateway. Virtual switches and tunnels have no gateway here.
-        internal static NetworkInterface PhysicalAdapter() {
-            NetworkInterface chosen = null;
-            int chosenIndex = Int32.MaxValue;
+        // Links that look like the real internet: Ethernet or Wi-Fi, up, with an IPv4 default gateway.
+        // Overlay networks such as Radmin VPN or Hamachi also present themselves as Ethernet with a
+        // gateway, so this list alone does not say which one carries the internet.
+        internal static Dictionary<int, NetworkInterface> Candidates() {
+            Dictionary<int, NetworkInterface> found = new Dictionary<int, NetworkInterface>();
             foreach (NetworkInterface candidate in NetworkInterface.GetAllNetworkInterfaces()) {
                 if (candidate.OperationalStatus != OperationalStatus.Up) continue;
                 NetworkInterfaceType type = candidate.NetworkInterfaceType;
@@ -73,9 +73,37 @@ namespace Netlane {
                 IPv4InterfaceProperties properties;
                 try { properties = candidate.GetIPProperties().GetIPv4Properties(); } catch (NetworkInformationException) { continue; }
                 if (properties == null) continue;
-                if (properties.Index < chosenIndex) { chosen = candidate; chosenIndex = properties.Index; }
+                found[properties.Index] = candidate;
             }
-            return chosen;
+            return found;
+        }
+
+        // The physical adapter that carries the real internet: of the candidates, the one whose default
+        // route Windows itself prefers (the lowest metric). Radmin VPN's default route has a high metric,
+        // so it never wins over the real network card, whatever its interface index.
+        internal static NetworkInterface PhysicalAdapter() {
+            Dictionary<int, NetworkInterface> candidates = Candidates();
+            if (candidates.Count == 0) return null;
+            Dictionary<int, int> metrics = new Dictionary<int, int>();
+            try {
+                foreach (Coexistence.RouteRow row in Coexistence.RouteTable())
+                    if (row.Destination == "0.0.0.0/0" && candidates.ContainsKey(row.Index) && (!metrics.ContainsKey(row.Index) || row.Metric < metrics[row.Index])) metrics[row.Index] = row.Metric;
+            } catch (Exception error) {
+                EngineLog.Write("route: cannot read the route table: " + error.Message);
+            }
+            return candidates[ChooseIndex(candidates.Keys, metrics)];
+        }
+
+        // Lowest default-route metric first; an adapter without one comes last; then the lower index.
+        internal static int ChooseIndex(IEnumerable<int> indexes, IDictionary<int, int> metrics) {
+            return indexes.OrderBy(i => metrics.ContainsKey(i) ? (long)metrics[i] : Int64.MaxValue).ThenBy(i => i).First();
+        }
+
+        // A host route is needed only when Windows would send the endpoint into another VPN (a PPP or
+        // tunnel adapter). When the best route already leaves through an Ethernet or Wi-Fi link, the
+        // system knows the way: pinning it through «our» pick could only be worse.
+        internal static bool NeedsRoute(uint bestIndex, ICollection<int> candidates) {
+            return !candidates.Contains((int)bestIndex);
         }
 
         internal static IPAddress IPv4Gateway(NetworkInterface adapter) {
@@ -157,10 +185,11 @@ namespace Netlane {
             if (gateway == null || properties == null) return routed;
             int index = properties.Index;
             installedVia = gateway + "|" + index;
+            ICollection<int> candidates = Candidates().Keys;
             foreach (IPAddress endpoint in profiles.Where(p => p != null).SelectMany(EndpointAddresses).Distinct()) {
                 if (Installed.Contains(endpoint.ToString())) continue;
                 uint best;
-                if (Native.GetBestInterface(ToUInt(endpoint), out best) == 0 && best == (uint)index) continue;
+                if (Native.GetBestInterface(ToUInt(endpoint), out best) == 0 && !NeedsRoute(best, candidates)) continue;
                 string arguments = AddArguments(endpoint, gateway, index);
                 if (Run(arguments)) {
                     Installed.Add(endpoint.ToString());
