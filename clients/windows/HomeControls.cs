@@ -214,31 +214,6 @@ namespace Netlane {
         protected override void Dispose(bool disposing) { if (disposing) { spin.Dispose(); tip.Dispose(); } base.Dispose(disposing); }
     }
 
-    // A bare 38 × 20 switch for a table row: the caption stands beside it as a label.
-    internal sealed class MiniSwitch : CheckBox {
-        internal MiniSwitch() {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
-            AutoSize = false; Size = new Size(38, 20); Cursor = Cursors.Hand; Text = "";
-        }
-        bool suspended;
-        // On, but not in force this session: a hollow track in the accent colour instead of a filled one.
-        internal bool Suspended { get { return suspended; } set { if (suspended == value) return; suspended = value; Invalidate(); } }
-        protected override void OnPaint(PaintEventArgs args) {
-            Graphics g = args.Graphics;
-            g.Clear(Parent == null ? Theme.Ground : Parent.BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
-            float inset = Theme.Px(g, 1), h = Height - 2 * inset;
-            RectangleF track = new RectangleF(inset, inset, Width - 2 * inset, h);
-            bool on = Checked && Enabled, hollow = on && suspended;
-            using (GraphicsPath path = Shapes.Round(track, h / 2)) {
-                if (hollow) using (Pen edge = new Pen(Theme.Fade(Theme.Accent, 150), Theme.Px(g, 1.5f))) g.DrawPath(edge, path);
-                else using (Brush fill = new SolidBrush(on ? Theme.Accent : Theme.LineStrong)) g.FillPath(fill, path);
-            }
-            float knob = h - Theme.Px(g, 6), x = Checked ? track.Right - knob - Theme.Px(g, 3) : track.X + Theme.Px(g, 3);
-            using (Brush fill = new SolidBrush(hollow ? Theme.Fade(Theme.Accent, 150) : on ? Theme.AccentInk : Enabled ? Theme.Ink : Theme.Faint)) g.FillEllipse(fill, x, track.Y + Theme.Px(g, 3), knob, knob);
-            if (Focused && ShowFocusCues) using (GraphicsPath path = Shapes.Round(new RectangleF(.5f, .5f, Width - 1, Height - 1), Height / 2f)) using (Pen edge = new Pen(Theme.Ink)) g.DrawPath(edge, path);
-        }
-    }
-
     // «Журнал»: the tail of the engine log inside the window, with copy and a way to the file.
     internal sealed class LogPage : UserControl {
         const int TailLines = 400;

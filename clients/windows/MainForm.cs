@@ -22,7 +22,7 @@ namespace Netlane {
         // Account and feed line at the bottom of the navigation; a click refreshes the subscription.
         readonly SubscriptionRow subscriptionRow = new SubscriptionRow { Dock = DockStyle.Bottom, Height = 54, Margin = new Padding(0) };
         readonly StatusBlock statusBlock = new StatusBlock { Dock = DockStyle.Fill, Margin = new Padding(0), AlignLeft = true };
-        readonly SpeedGraph speedGraph = new SpeedGraph { Dock = DockStyle.Top, Height = 132, Margin = new Padding(0) };
+        readonly SpeedGraph speedGraph = new SpeedGraph { Dock = DockStyle.Top, Height = 204, Margin = new Padding(0) };
         readonly LocationsTable table = new LocationsTable { Dock = DockStyle.Fill, Margin = new Padding(0) };
         readonly TryCard tryCard = new TryCard { Dock = DockStyle.Top, Height = 104, Margin = new Padding(0) };
         readonly LogPreview logPreview = new LogPreview { Dock = DockStyle.Top, Height = 96, Margin = new Padding(0) };
@@ -90,7 +90,7 @@ namespace Netlane {
         void CaptureAttempt(Profile profile) {
             routeNames = profile.Routes == null ? new List<string>() : profile.Routes.Via.Select(v => v.Name ?? v.Server.Hostname).ToList();
             routeServerIds = state.ViaTargets(Selected).Select(v => v.Key.Id).ToList();
-            routesDown.Clear(); routeNote = null; killSuspended = false;
+            routesDown.Clear(); routeNote = null;
             attemptServer = state.SelectedServerId;
             startedSettings = NetworkSettings(profile);
             attemptTransport = profile.Protocol == "http3" ? "HTTP/3" : "HTTP/2";
@@ -98,7 +98,7 @@ namespace Netlane {
         string AttemptPath {
             get { return previousTransport == null ? attemptTransport : previousTransport + " не подключился → " + attemptTransport; }
         }
-        readonly Label clock = ValueLabel(), speed = ValueLabel(), sent = ValueLabel(), received = ValueLabel(), dnsValue = ValueLabel();
+        readonly Label clock = ValueLabel(), speed = ValueLabel(), sent = ValueLabel(), received = ValueLabel();
         readonly Label graphPeak = TextLabel("", Theme.CaptionSize, Theme.Faint);
         readonly Label errorDetail = TextLabel("", Theme.BodySize, Theme.Muted), emptyTitle = TextLabel("", 20f, Theme.Ink), emptySub = TextLabel("", Theme.BodySize, Theme.Muted), emptyHint = TextLabel("Один сервер по ссылке tt:// тоже подойдёт", Theme.CaptionSize, Theme.Faint);
         readonly DarkButton transportButton = (DarkButton)Button("Сменить транспорт…", false), emptyPrimary = (DarkButton)Button("Вставить ссылку", true), emptySecondary = (DarkButton)Button("Открыть файл TOML…", false);
@@ -130,13 +130,9 @@ namespace Netlane {
         int autoGeneration;
         readonly Timer pingNoteTimer = new Timer { Interval = 30 * 1000 };
         DateTime lastPingCheck = DateTime.MinValue;
-        readonly MiniSwitch killSwitch = new MiniSwitch { Anchor = AnchorStyles.Right, Margin = new Padding(0), AccessibleName = "Kill Switch" };
         // Another VPN beside Netlane turned Kill Switch off for this session (OTHER_VPN …:killswitch):
         // the switch must not look on when it is not.
-        bool killSuspended;
-        Label killCaption;
-        internal bool KillSuspendedForTests { get { return killSwitch.Suspended; } }
-        bool refreshingKill;
+        bool refreshingControls;
         // The selected server's transport, the same setting as on «Серверы»; changing it while connected reconnects.
         readonly SegmentedControl transportSwitch = new SegmentedControl { Items = new[] { "Авто", "HTTP/2", "HTTP/3" }, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4), AccessibleName = "Транспорт" };
         internal const string TransportHint = "Авто: сначала HTTP/3, а если сеть его не пропускает — HTTP/2; HTTP/2 запоминается на 6 часов, потом снова пробуется HTTP/3. HTTP/3 (QUIC, UDP) ровнее для звонков и видео, HTTP/2 (TCP) — если сеть режет UDP. Во время работы VPN переключение переподключает его.";
@@ -294,15 +290,9 @@ namespace Netlane {
             sessionPane = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0) };
             setButton.Margin = new Padding(0, 4, 0, 4); setButton.Dock = DockStyle.Fill; setButton.Chevron = ChevronDirection.Down; setButton.TextAlign = ContentAlignment.MiddleLeft; setButton.Glyph = ButtonGlyph.None;
             setButton.AccessibleName = "Набор правил";
-            // DNS is a link to its settings: the only row here that is changed elsewhere.
-            dnsValue.Cursor = Cursors.Hand; dnsValue.ForeColor = Theme.Accent; dnsValue.AccessibleName = "DNS";
-            dnsValue.Click += delegate { OpenSettings("connection"); };
-            tips.SetToolTip(dnsValue, "Настроить DNS");
             // Connected: the session with the public IP; disconnected: «Сеть» — the IP and the last session.
             sessionCaption = SectionCaption("Подключение");
             Control ipRow = Lined(Pair("Ваш IP", ipValue, 36, 214)), graphGap = Spacer(14);
-            TableLayoutPanel killRow = Pair("Kill Switch", killSwitch, 36, 60);
-            killCaption = (Label)killRow.Controls[0];
             idleHint.Dock = DockStyle.Top; idleHint.Height = 40; idleHint.AutoEllipsis = false; idleHint.TextAlign = ContentAlignment.MiddleLeft;
             ipValue.Cursor = Cursors.Hand; ipValue.AccessibleName = "Ваш IP";
             ipValue.Click += delegate { if (!previewOnly) CheckIp(0); };
@@ -310,7 +300,7 @@ namespace Netlane {
             idleOnly = new[] { (Control)idleHint };
             Control[] session = {
                 sessionCaption, Spacer(2),
-                ipRow, Pair("Набор правил", setButton, 40, RouteControlWidth), Pair("Транспорт", transportSwitch, 40, RouteControlWidth), Lined(Pair("DNS", dnsValue, 36, 160)), killRow,
+                ipRow, Pair("Набор правил", setButton, 40, RouteControlWidth), Lined(Pair("Транспорт", transportSwitch, 40, RouteControlWidth)),
                 idleHint, graphGap, speedGraph
             };
             for (int i = session.Length - 1; i >= 0; i--) sessionPane.Controls.Add(session[i]);
@@ -383,8 +373,7 @@ namespace Netlane {
             logPreview.CopyRequested += delegate { CopyEngineLog(); };
             table.Picked += delegate(string id) { if (!previewOnly) SwitchTo(id, null); };
             setButton.Click += delegate { OpenRoutingMenu(); };
-            transportSwitch.SelectedIndexChanged += delegate { if (!refreshingKill) SetTransport(TransportChoices[transportSwitch.SelectedIndex]); };
-            killSwitch.CheckedChanged += delegate { if (refreshingKill) return; state.KillSwitch = killSwitch.Checked; state.NotifyChanged(); SaveState(); };
+            transportSwitch.SelectedIndexChanged += delegate { if (!refreshingControls) SetTransport(TransportChoices[transportSwitch.SelectedIndex]); };
             emptyPrimary.Glyph = ButtonGlyph.Clipboard;
             emptySecondary.Glyph = ButtonGlyph.None;
             transportButton.Glyph = ButtonGlyph.None;
@@ -394,7 +383,6 @@ namespace Netlane {
                 if (offer != null) { ShowUpdateDialog(offer); return; }
                 if (footerNote.Cursor == Cursors.Hand) CopyEngineLog();
             };
-            tips.SetToolTip(killSwitch, "Блокировать интернет, если VPN оборвался. Применяется при следующем подключении.");
             tips.SetToolTip(subscriptionRow, "Обновить подписку");
             tips.OwnerDraw=true;
             tips.Draw+=delegate(object sender,DrawToolTipEventArgs e){using(Brush fill=new SolidBrush(Theme.Raised))e.Graphics.FillRectangle(fill,e.Bounds);using(Pen edge=new Pen(Theme.LineStrong))e.Graphics.DrawRectangle(edge,0,0,e.Bounds.Width-1,e.Bounds.Height-1);Rectangle text=e.Bounds;text.Inflate(-4,-3);TextRenderer.DrawText(e.Graphics,e.ToolTipText,e.Font,text,Theme.Ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.WordBreak);};
@@ -430,9 +418,8 @@ namespace Netlane {
             if (notice != null) Error(notice);
             else ApplyView(Selected == null ? ConnectionView.NoProfile : ConnectionView.Idle, null, "");
             if (previewState.HasValue) ShowPreviewState(previewState.Value);
-            // Screenshot of the route rows and a Kill Switch suspended for the session.
+            // Screenshot of the route rows.
             if (preview && page == "routes" && view == ConnectionView.Connected) {
-                state.KillSwitch = true; killSuspended = true; lastOtherVpn = "Tutor:killswitch";
                 routeServerIds = state.ViaTargets(Selected).Select(v => v.Key.Id).ToList(); routesDown.Clear(); if (routeServerIds.Count > 1) routesDown.Add(1);
                 pings[state.Servers[1].Id] = "84 мс"; pings[state.Servers[2].Id] = "нет ответа";
                 RefreshState();
@@ -584,15 +571,8 @@ namespace Netlane {
             string accessDetails = Account.Details(selectedSubscription);
             tips.SetToolTip(subscriptionRow, selectedSubscription == null ? "Сервер добавлен вручную." : subscriptionRow.ActionText + (accessDetails == null ? "" : "\n" + accessDetails));
             setButton.Text = state.SelectedRuleSet.DisplayName;
-            dnsValue.Text = selectedSubscription != null && selectedSubscription.ManagedDns != null ? "от администратора" : state.DnsServers != null && state.DnsServers.Count > 0 ? "личный" : "стандартный";
-            refreshingKill = true;
-            try { killSwitch.Checked = state.KillSwitch; if (Selected != null) transportSwitch.SelectedIndex = TransportIndex(Selected); } finally { refreshingKill = false; }
-            bool suspended = killSuspended && state.KillSwitch && Live;
-            killSwitch.Suspended = suspended;
-            killCaption.Text = suspended ? "Kill Switch · выкл. на сеанс" : "Kill Switch";
-            killCaption.ForeColor = suspended ? Theme.Warning : Theme.Muted;
-            tips.SetToolTip(killSwitch, suspended ? "Включён, но на этот сеанс выключен: рядом работает " + (lastOtherVpn ?? "другой VPN").Replace(":killswitch", "") + ", и Kill Switch отрезал бы его. Вернётся при следующем подключении без него." : "Блокировать интернет, если VPN оборвался. Применяется при следующем подключении.");
-            tips.SetToolTip(killCaption, tips.GetToolTip(killSwitch));
+            refreshingControls = true;
+            try { if (Selected != null) transportSwitch.SelectedIndex = TransportIndex(Selected); } finally { refreshingControls = false; }
             RefreshRoutes();
             tips.SetToolTip(transportSwitch, TransportHint);
             tips.SetToolTip(setButton, state.KillSwitch ? KillSwitchSwitchHint : "Набор правил маршрутизации. Переключение во время работы VPN переподключает его.");
@@ -1356,7 +1336,7 @@ namespace Netlane {
                 else if (engineState.StartsWith("RECONNECTING")) { reconnectAttempts++; if (reconnectAttempts == 1) trayMenu.Notify(Program.ProductName, "Соединение потеряно, переподключаюсь"); int pause = 5; Int32.TryParse(engineState.IndexOf(':') >= 0 ? engineState.Substring(engineState.IndexOf(':') + 1) : "", out pause); retrySeconds = pause > 0 ? pause : 5; ApplyView(ConnectionView.Reconnecting, null, "Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); timer.Start(); tray.Text = Program.ProductName + " · Переподключение"; }
                 else if (engineState.StartsWith("ROUTE_ERROR:")) { int index; if (Int32.TryParse(engineState.Substring(12), out index)) RouteDown(index); }
                 else if (engineState.StartsWith("ROUTE_CONNECTED:")) { int index; if (Int32.TryParse(engineState.Substring(16), out index)) RouteUp(index); }
-                else if (engineState.StartsWith("OTHER_VPN:")) { string other = engineState.Substring(10); if (other != lastOtherVpn) trayMenu.Notify(Program.ProductName, OtherVpnText(other)); lastOtherVpn = other; killSuspended = other.EndsWith(":killswitch"); RefreshState(); }
+                else if (engineState.StartsWith("OTHER_VPN:")) { string other = engineState.Substring(10); if (other != lastOtherVpn) trayMenu.Notify(Program.ProductName, OtherVpnText(other)); lastOtherVpn = other; RefreshState(); }
                 else if (engineState == "ACCESS_DENIED") { RecordAttempt("сервер отклонил доступ"); accessDenied = true; Error(AccessDeniedText); tray.Text = Program.ProductName + " · Доступ закрыт"; }
                 else if (engineState == "KILL_SWITCH_ACTIVE") { failed = true; timer.Stop(); ApplyView(ConnectionView.KillSwitch, null, accessDenied ? "Доступ закрыт сервером. Нажмите «Отключиться», чтобы вернуть интернет." : "Нажмите «Отключиться», чтобы снять блокировку интернета."); tray.Text = Program.ProductName + " · Kill Switch"; trayMenu.Notify(Program.ProductName, accessDenied ? "Доступ закрыт сервером. Интернет заблокирован Kill Switch." : "Интернет заблокирован: Kill Switch удерживает защиту"); }
                 else if ((engineState == "CONNECTION_ERROR" || engineState == "WORKER_ERROR") && accessDenied) { }

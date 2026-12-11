@@ -123,7 +123,7 @@ namespace Netlane {
             Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
             Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
         }
-        // 0.9.16 main screen: route rows, a Kill Switch suspended for the session, ping colours, the transport
+        // 0.9.16 main screen: route rows without Kill Switch and DNS, ping colours, the transport
         // segments, plural forms and the account line without limits.
         static void HomeLookTests() {
             Check(SessionStats.Count(1,"адрес","адреса","адресов")=="1 адрес"&&SessionStats.Count(3,"адрес","адреса","адресов")=="3 адреса"&&SessionStats.Count(11,"адрес","адреса","адресов")=="11 адресов"&&SessionStats.Count(31,"адрес","адреса","адресов")=="31 адрес"&&SessionStats.Count(141,"адрес","адреса","адресов")=="141 адрес"&&SessionStats.Count(112,"адрес","адреса","адресов")=="112 адресов","Russian plural forms.");
@@ -139,9 +139,8 @@ namespace Netlane {
             }
             using (MainForm f=new MainForm(true,"routes",ConnectionView.Connected)) {
                 f.Show();Application.DoEvents();
-                Check(f.KillSuspendedForTests,"Another VPN turned Kill Switch off for the session: the switch shows it.");
                 List<Control> all=AllControls(f);
-                Check(all.Any(c=>c is Label&&c.Visible&&c.Text=="Kill Switch · выкл. на сеанс"),"…and its caption says so.");
+                Check(!all.Any(c=>c is Label&&c.Visible&&(c.Text.StartsWith("Kill Switch")||c.Text=="DNS")),"Kill Switch and DNS live in the settings, not on the main screen.");
                 Check(!all.Any(c=>c is Label&&c.Visible&&c.Text=="Профиль зашифрован Windows"),"The footer no longer carries the encryption cue.");
                 if (EngineSpec.SupportsApplications&&EngineSpec.SupportsApplicationNames) {
                     RouteMark first=f.RouteMarkForTests(1), second=f.RouteMarkForTests(2);
@@ -378,7 +377,7 @@ namespace Netlane {
                 Check(!all.Any(c=>c is Label&&c.Visible&&c.Text.StartsWith("В сети")&&c.Text.Contains("↓")),"Connected: the line under the big button keeps only the time.");
                 LocationsTable table=(LocationsTable)all.First(c=>c is LocationsTable);
                 Check(table.Visible&&table.RowCount==2&&table.SelectedName=="Амстердам","Two locations: both are rows of the table: "+table.RowCount);
-                if(Type.GetType("Mono.Runtime")==null)foreach(string caption in new[]{"Ваш IP","Набор правил","Транспорт","DNS","Kill Switch"}){Label label=all.OfType<Label>().FirstOrDefault(c=>c.Text==caption);Check(label!=null&&TextRenderer.MeasureText(label.Text,label.Font).Width<=label.Width,"Session caption fits in the interface font: "+caption+(label==null?"":" "+TextRenderer.MeasureText(label.Text,label.Font).Width+"/"+label.Width));}
+                if(Type.GetType("Mono.Runtime")==null)foreach(string caption in new[]{"Ваш IP","Набор правил","Транспорт"}){Label label=all.OfType<Label>().FirstOrDefault(c=>c.Text==caption);Check(label!=null&&TextRenderer.MeasureText(label.Text,label.Font).Width<=label.Width,"Session caption fits in the interface font: "+caption+(label==null?"":" "+TextRenderer.MeasureText(label.Text,label.Font).Width+"/"+label.Width));}
                 Check(!all.Any(c=>c is LinkLabel&&c.Visible&&(c.Text=="Проверить пинг"||c.Text=="Добавить ссылку…")),"Ping check and adding live in the table, not as links under it.");
                 Check(table.AddRowBounds.Bottom<=table.Height&&table.RefreshBounds.Right<=table.Width,"The add row and the refresh glyph fit the table: "+table.AddRowBounds+" / "+table.RefreshBounds);
                 Check(f.Size.Width==920&&f.Size.Height==560,"Default window is 920 × 560: "+f.Size);f.CenterHome();Check(f.HomeTopForTests>=24,"A tall page centres the columns instead of leaving the space below: "+f.HomeTopForTests);
@@ -405,10 +404,6 @@ namespace Netlane {
                 }
                 DarkButton routing=(DarkButton)all.First(c=>c is DarkButton&&c.AccessibleName=="Набор правил");
                 Check(routing.Text=="Мои правила"&&routing.Visible,"«Набор правил» shows the set in use: "+routing.Text);
-                MiniSwitch kill=(MiniSwitch)all.First(c=>c is MiniSwitch);
-                Check(kill.Visible&&kill.Checked==f.State.KillSwitch,"Kill Switch on the page mirrors the state.");
-                kill.Checked=!kill.Checked;Application.DoEvents();
-                Check(f.State.KillSwitch==kill.Checked,"Kill Switch on the page changes the state.");
                 Label versionLabel=(Label)all.First(c=>c is Label&&c.Text.StartsWith("v"));Check(TextRenderer.MeasureText(versionLabel.Text,versionLabel.Font).Width<=versionLabel.Width+4,"Footer version fits: "+versionLabel.Text);
             }
             foreach(KeyValuePair<string,int> sample in new[]{new KeyValuePair<string,int>("one-server",1),new KeyValuePair<string,int>("three-servers",3),new KeyValuePair<string,int>("six-servers",6),new KeyValuePair<string,int>("ten-servers",10)})
