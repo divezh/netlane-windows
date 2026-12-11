@@ -1,0 +1,17 @@
+diff --git a/net/src/os_tunnel_win.cpp b/net/src/os_tunnel_win.cpp
+index ac6e087..186659c 100644
+--- a/net/src/os_tunnel_win.cpp
++++ b/net/src/os_tunnel_win.cpp
+@@ -124,7 +124,11 @@ static std::vector<ag::SystemRoute> read_system_routes() {
+ 
+ static std::optional<uint32_t> bypass_route_interface(const ag::SocketAddress &peer) {
+     std::scoped_lock lock(g_bypass.mutex);
+-    if (!g_bypass.enabled || g_bypass.tunnel_if == 0) {
++    // Netlane (0007): also before the tunnel is up. The engine checks at connect time, before the TUN
++    // exists, whether direct traffic can reach the internet; bound to the physical adapter that check
++    // failed whenever another VPN (L2TP) owned the default route, and every connection was then rejected
++    // as unreachable. With no tunnel yet there is nothing of ours to leave out of the table.
++    if (!g_bypass.enabled) {
+         return std::nullopt;
+     }
+     auto now = std::chrono::steady_clock::now();
