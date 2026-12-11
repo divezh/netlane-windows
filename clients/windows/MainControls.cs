@@ -130,7 +130,8 @@ namespace Netlane {
                 if (source.UpdatedAt == null || !DateTime.TryParse(source.UpdatedAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out updated)) return count;
                 updated = updated.ToUniversalTime();
                 double age = Math.Max(0, (DateTime.UtcNow - updated).TotalSeconds);
-                string when = age < 60 ? "только что" : age < 3600 ? ((int)(age / 60)) + " мин назад" : age < 86400 ? ((int)(age / 3600)) + " ч назад" : updated.ToLocalTime().ToString("dd.MM");
+                // Short, so the line fits the navigation: «2 локации · 5 мин»; the tooltip says it is the refresh.
+                string when = age < 60 ? "только что" : age < 3600 ? ((int)(age / 60)) + " мин" : age < 86400 ? ((int)(age / 3600)) + " ч" : updated.ToLocalTime().ToString("dd.MM");
                 return count.Length == 0 ? when : count + " · " + when;
             }
         }

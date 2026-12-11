@@ -21,9 +21,19 @@ namespace Netlane {
         public string Transport { get; set; }
         // In "auto": the transport that last connected (null → HTTP/3 first).
         public string AutoProtocol { get; set; }
+        // When «Авто» last fell back to HTTP/2 (ISO 8601 UTC). The fallback is kept for a while, then HTTP/3
+        // is tried again: one network that blocked UDP (or another VPN in the way) must not pin HTTP/2 for good.
+        public string AutoFallbackAt { get; set; }
+        internal static readonly TimeSpan AutoFallbackLifetime = TimeSpan.FromHours(6);
         [ScriptIgnore] public bool AutoTransport { get { return Transport == "auto"; } }
         // What the engine is started with.
-        [ScriptIgnore] public string EffectiveProtocol { get { return Transport == "auto" ? (AutoProtocol ?? "http3") : Transport ?? Protocol; } }
+        [ScriptIgnore] public string EffectiveProtocol { get { return Transport == "auto" ? AutoChoice(DateTime.UtcNow) : Transport ?? Protocol; } }
+        internal string AutoChoice(DateTime nowUtc) {
+            if (AutoProtocol != "http2") return "http3";
+            DateTime at;
+            bool fresh = AutoFallbackAt != null && DateTime.TryParse(AutoFallbackAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out at) && nowUtc - at.ToUniversalTime() < AutoFallbackLifetime;
+            return fresh ? "http2" : "http3";
+        }
         // Servers from a subscription: its Id and the node id in its feed; null when added by hand.
         public string SubscriptionId { get; set; }
         public string RemoteId { get; set; }

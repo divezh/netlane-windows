@@ -139,7 +139,7 @@ namespace Netlane {
         bool refreshingKill;
         // The selected server's transport, the same setting as on «Серверы»; changing it while connected reconnects.
         readonly SegmentedControl transportSwitch = new SegmentedControl { Items = new[] { "Авто", "HTTP/2", "HTTP/3" }, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4), AccessibleName = "Транспорт" };
-        internal const string TransportHint = "Авто: сначала HTTP/3, а если сеть его не пропускает — HTTP/2; удачный запоминается. HTTP/3 (QUIC, UDP) ровнее для звонков и видео, HTTP/2 (TCP) — если сеть режет UDP. Во время работы VPN переключение переподключает его.";
+        internal const string TransportHint = "Авто: сначала HTTP/3, а если сеть его не пропускает — HTTP/2; HTTP/2 запоминается на 6 часов, потом снова пробуется HTTP/3. HTTP/3 (QUIC, UDP) ровнее для звонков и видео, HTTP/2 (TCP) — если сеть режет UDP. Во время работы VPN переключение переподключает его.";
         string currentPage = "home";
         SettingsForm settings;
         LogPage logPage;
@@ -1005,7 +1005,7 @@ namespace Netlane {
             if (autoAttempt == null || autoFellBack || server == null || !server.AutoTransport || previewOnly) return false;
             string other = autoAttempt == "http3" ? "http2" : "http3";
             previousTransport = attemptTransport; autoFellBack = true; autoGeneration++;
-            server.AutoProtocol = other; SaveState();
+            server.AutoProtocol = other; server.AutoFallbackAt = other == "http2" ? DateTime.UtcNow.ToString("o") : null; SaveState();
             EngineLog.Write("auto transport: " + autoAttempt + " did not connect, trying " + other);
             FallBack(other);
             return true;
@@ -1352,7 +1352,7 @@ namespace Netlane {
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke((Action)delegate {
                 if (IsDisposed) return;
-                if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = new TrafficMeter(new AdapterTraffic()); traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
+                if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { if (autoAttempt == "http3") Selected.AutoFallbackAt = null; Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = new TrafficMeter(new AdapterTraffic()); traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
                 else if (engineState.StartsWith("RECONNECTING")) { reconnectAttempts++; if (reconnectAttempts == 1) trayMenu.Notify(Program.ProductName, "Соединение потеряно, переподключаюсь"); int pause = 5; Int32.TryParse(engineState.IndexOf(':') >= 0 ? engineState.Substring(engineState.IndexOf(':') + 1) : "", out pause); retrySeconds = pause > 0 ? pause : 5; ApplyView(ConnectionView.Reconnecting, null, "Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); timer.Start(); tray.Text = Program.ProductName + " · Переподключение"; }
                 else if (engineState.StartsWith("ROUTE_ERROR:")) { int index; if (Int32.TryParse(engineState.Substring(12), out index)) RouteDown(index); }
                 else if (engineState.StartsWith("ROUTE_CONNECTED:")) { int index; if (Int32.TryParse(engineState.Substring(16), out index)) RouteUp(index); }

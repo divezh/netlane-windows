@@ -439,7 +439,7 @@ namespace Netlane {
                 Server chosen=f.State.SelectedServer;string before=chosen.Transport;f.SetTransport("http3");f.RefreshState();
                 Check(chosen.EffectiveProtocol=="http3"&&chosen.Transport=="http3"&&f.TransportIndexForTests==2,"The transport switch on the main page sets the selected server's transport.");
                 f.SetTransport("auto");f.RefreshState();
-                Check(chosen.AutoTransport&&f.TransportIndexForTests==0&&chosen.EffectiveProtocol==(chosen.AutoProtocol??"http3"),"«Авто» starts on HTTP/3 or on what last worked.");
+                Check(chosen.AutoTransport&&f.TransportIndexForTests==0&&chosen.EffectiveProtocol==chosen.AutoChoice(DateTime.UtcNow),"«Авто» starts on HTTP/3 or on a recent fallback.");
                 chosen.Transport=before;f.RefreshState();
                 Check(AllControls(f).Any(c=>c is SegmentedControl&&c.AccessibleName=="Транспорт"&&c.Visible&&((SegmentedControl)c).Items.Length==3),"The main page shows the three-way transport switch.");
                 Check(AllControls(f).Any(c=>c is Label&&c.Visible&&c.Text=="Подключение")&&AllControls(f).Any(c=>c is Label&&c.AccessibleName=="Ваш IP"&&c.Visible)&&!AllControls(f).Any(c=>c is Label&&c.Visible&&c.Text=="Время"),"Disconnected: the «Сеть» block with the IP instead of an empty session.");
@@ -742,7 +742,9 @@ namespace Netlane {
             Check(PublicIp.Parse("ip=2a01:4f8::1\nloc=XX").Text=="2a01:4f8::1","An unknown country is left out.");
             bool badTrace=false;try{PublicIp.Parse("<html>blocked</html>");}catch(FormatException){badTrace=true;}Check(badTrace,"A page that is not a trace is refused.");
             Server pinned=new Server{Protocol="http2",Transport="http3"};Check(pinned.EffectiveProtocol=="http3"&&pinned.ToProfile().Protocol=="http3","The user's transport wins over the panel's.");
-            Server auto=new Server{Protocol="http2",Transport="auto"};Check(auto.EffectiveProtocol=="http3","«Авто» tries HTTP/3 first.");auto.AutoProtocol="http2";Check(auto.EffectiveProtocol=="http2","«Авто» remembers what connected.");
+            Server auto=new Server{Protocol="http2",Transport="auto"};Check(auto.EffectiveProtocol=="http3","«Авто» tries HTTP/3 first.");auto.AutoProtocol="http2";auto.AutoFallbackAt=DateTime.UtcNow.AddHours(-1).ToString("o");Check(auto.EffectiveProtocol=="http2","«Авто» remembers a recent fallback to HTTP/2.");
+            auto.AutoFallbackAt=DateTime.UtcNow.AddHours(-7).ToString("o");Check(auto.EffectiveProtocol=="http3","«Авто» tries HTTP/3 again once the fallback is old.");
+            auto.AutoFallbackAt=null;Check(auto.EffectiveProtocol=="http3","A fallback without a time (older state) does not pin HTTP/2.");
             Check(MainForm.HumanDuration(30)=="меньше минуты"&&MainForm.HumanDuration(4325)=="1 ч 12 мин"&&MainForm.HumanDuration(600)=="10 мин","Session length in words.");
             Check(new Subscription{Name="\U0001F1F5\U0001F1F1 Warsaw",Url="https://panel.example/sub/abc"}.DisplayName=="Warsaw"&&new Subscription{Name="\U0001F1F5\U0001F1F1",Url="https://panel.example/sub/abc"}.DisplayName=="panel.example","A subscription name drops the flag emoji; a bare flag falls back to the host.");
             ServerName.Split("\U0001F1F3 Амстердам",out c,out n);Check(c==null&&n=="\U0001F1F3 Амстердам","Lone indicator kept.");
