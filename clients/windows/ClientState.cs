@@ -203,17 +203,28 @@ namespace Netlane {
             // Programs and second tunnels need the extended engine; the plain build keeps the sites only.
             bool extended = EngineSpec.SupportsApplications && EngineSpec.SupportsApplicationNames;
             foreach (ServerRoute route in source.ManagedRoutes) {
-                if (route.Server == server.RemoteId) {
-                    result.VpnDestinations.AddRange(route.Destinations);
-                    if (extended) result.VpnApplications.AddRange(route.Applications);
-                    continue;
-                }
-                if (!extended) continue;
-                Server target = Servers.FirstOrDefault(s => s.SubscriptionId == source.Id && s.RemoteId == route.Server && !s.Orphaned);
-                if (target == null) continue;
-                Profile endpoint = target.ToProfile();
+                if (route.Server != server.RemoteId) continue;
+                result.VpnDestinations.AddRange(route.Destinations);
+                if (extended) result.VpnApplications.AddRange(route.Applications);
+            }
+            foreach (KeyValuePair<Server, ServerRoute> via in ViaTargets(server)) {
+                Profile endpoint = via.Key.ToProfile();
                 endpoint.AntiDpi = AntiDpi;
-                result.Via.Add(new ViaRoute { Name = target.Name, Server = endpoint, Destinations = new List<string>(route.Destinations), Applications = new List<string>(route.Applications) });
+                result.Via.Add(new ViaRoute { Name = via.Key.Name, Server = endpoint, Destinations = new List<string>(via.Value.Destinations), Applications = new List<string>(via.Value.Applications) });
+            }
+            return result;
+        }
+        // The panel's routes through other servers of the subscription for a session on this server, in
+        // the order the session runs them (route N of the engine events): the target server and its route.
+        internal List<KeyValuePair<Server, ServerRoute>> ViaTargets(Server server) {
+            List<KeyValuePair<Server, ServerRoute>> result = new List<KeyValuePair<Server, ServerRoute>>();
+            Subscription source = server == null ? null : Subscriptions.FirstOrDefault(sub => sub.Id == server.SubscriptionId);
+            if (source == null || source.ManagedRoutes == null || server.RemoteId == null) return result;
+            if (!EngineSpec.SupportsApplications || !EngineSpec.SupportsApplicationNames) return result;
+            foreach (ServerRoute route in source.ManagedRoutes) {
+                if (route.Server == server.RemoteId) continue;
+                Server target = Servers.FirstOrDefault(s => s.SubscriptionId == source.Id && s.RemoteId == route.Server && !s.Orphaned);
+                if (target != null) result.Add(new KeyValuePair<Server, ServerRoute>(target, route));
             }
             return result;
         }

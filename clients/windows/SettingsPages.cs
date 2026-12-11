@@ -84,7 +84,7 @@ namespace Netlane {
             Label version = MainForm.TextLabel("Версия " + Program.Version + " · движок TrustTunnel " + EngineSpec.Version, Theme.BodySize, Theme.Muted); version.TextAlign = ContentAlignment.TopLeft;
             brand.Controls.Add(mark, 0, 0); brand.SetRowSpan(mark, 2); brand.Controls.Add(name, 1, 0); brand.Controls.Add(version, 1, 1);
             stack.Add(brand);
-            Label purpose = Hint("Netlane Connect — VPN-клиент для Windows на базе TrustTunnel. Профили и пароли хранятся только на этом компьютере в зашифрованном виде."); purpose.Height = 48; stack.Add(purpose);
+            Label purpose = Hint("Netlane Connect — VPN-клиент для Windows на базе TrustTunnel. Профили и пароли хранятся только на этом компьютере и зашифрованы средствами Windows (DPAPI) под вашей учётной записью."); purpose.Height = 48; stack.Add(purpose);
             stack.Add(Group("ОБНОВЛЕНИЯ"));
             LinkLabel updates = Link("Проверить обновления", "");
             updates.LinkClicked += async delegate {

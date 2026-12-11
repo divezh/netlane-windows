@@ -99,29 +99,39 @@ namespace Netlane {
         double At(double[] lane, int index) { return lane[(head - count + index + Window * 2) % Window]; }
         internal double Last(bool send) { return count == 0 ? 0 : At(send ? up : down, count - 1); }
 
+        string totals = "";
+        // «За сеанс ↓ 627,8 КБ · ↑ 315,3 КБ» under the plot.
+        internal string Totals { get { return totals; } set { value = value ?? ""; if (totals == value) return; totals = value; Invalidate(); } }
+        // One plot for both directions: the current rates on top, the session totals under it.
         protected override void OnPaint(PaintEventArgs args) {
             Graphics g = Prepare(args);
-            float s = g.DpiX / 96f, gap = 8 * s, laneHeight = (Height - gap) / 2f;
-            DrawLane(g, new RectangleF(0, 0, Width, laneHeight), "Приём", "↓ ", down, Theme.Accent, s);
-            DrawLane(g, new RectangleF(0, laneHeight + gap, Width, laneHeight), "Отдача", "↑ ", up, Theme.Upload, s);
-        }
-        void DrawLane(Graphics g, RectangleF box, string title, string arrow, double[] lane, Color color, float s) {
-            float label = 17 * s;
+            float s = g.DpiX / 96f, label = 18 * s, foot = totals.Length > 0 ? 20 * s : 0;
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
-            Rectangle labelBox = new Rectangle((int)box.X, (int)box.Y, (int)box.Width, (int)label);
             using (Font font = Theme.Font(Theme.SmallSize)) {
-                TextRenderer.DrawText(g, title, font, labelBox, Theme.Muted, flags | TextFormatFlags.Left);
-                TextRenderer.DrawText(g, count == 0 ? "—" : arrow + SessionStats.FormatRate(At(lane, count - 1)), font, labelBox, count == 0 ? Theme.Faint : color, flags | TextFormatFlags.Right);
+                Rectangle head = new Rectangle(0, 0, Width, (int)label);
+                TextRenderer.DrawText(g, "Скорость", font, head, Theme.Muted, flags | TextFormatFlags.Left);
+                string upText = count == 0 ? "" : "↑ " + SessionStats.FormatRate(At(up, count - 1));
+                string downText = count == 0 ? "—" : "↓ " + SessionStats.FormatRate(At(down, count - 1));
+                int upWidth = upText.Length == 0 ? 0 : TextRenderer.MeasureText(g, upText, font, Size.Empty, flags).Width;
+                if (upText.Length > 0) TextRenderer.DrawText(g, upText, font, head, Theme.Upload, flags | TextFormatFlags.Right);
+                TextRenderer.DrawText(g, downText, font, new Rectangle(0, 0, Width - upWidth - (upWidth > 0 ? (int)(12 * s) : 0), head.Height), count == 0 ? Theme.Faint : Theme.Accent, flags | TextFormatFlags.Right);
+                if (foot > 0) TextRenderer.DrawText(g, totals, font, new Rectangle(0, (int)(Height - foot), Width, (int)foot), Theme.Faint, flags | TextFormatFlags.Left);
             }
-            float top = box.Y + label + 3 * s, bottom = box.Bottom - 1;
-            using (Pen baseLine = new Pen(Theme.Line)) g.DrawLine(baseLine, box.X, bottom, box.Right, bottom);
+            RectangleF plot = new RectangleF(0, label + 4 * s, Width, Height - label - 4 * s - foot - (foot > 0 ? 4 * s : 0));
+            float bottom = plot.Bottom - 1;
+            using (Pen baseLine = new Pen(Theme.Line)) g.DrawLine(baseLine, plot.X, bottom, plot.Right, bottom);
             if (count < 2) return;
+            // A shared scale, so the two lines compare; a floor keeps an idle line from filling the plot.
             double max = 16 * 1024;
-            for (int i = 0; i < count; i++) max = Math.Max(max, At(lane, i) * 1.15);
-            float right = box.Right - 4 * s;
+            for (int i = 0; i < count; i++) max = Math.Max(max, Math.Max(At(down, i), At(up, i)) * 1.15);
+            DrawLine(g, plot, up, max, Theme.Upload, s);
+            DrawLine(g, plot, down, max, Theme.Accent, s);
+        }
+        void DrawLine(Graphics g, RectangleF plot, double[] lane, double max, Color color, float s) {
+            float top = plot.Y, bottom = plot.Bottom - 1, right = plot.Right - 4 * s;
             PointF[] points = new PointF[count];
             for (int i = 0; i < count; i++) {
-                float x = right - (right - box.X) * (count - 1 - i) / (Window - 1);
+                float x = right - (right - plot.X) * (count - 1 - i) / (Window - 1);
                 points[i] = new PointF(x, (float)(bottom - (bottom - top) * Math.Min(1, At(lane, i) / max)));
             }
             using (GraphicsPath area = new GraphicsPath()) {
@@ -129,7 +139,7 @@ namespace Netlane {
                 area.AddCurve(points, 0.4f);
                 area.AddLine(points[count - 1].X, points[count - 1].Y, points[count - 1].X, bottom);
                 area.CloseFigure();
-                using (Brush fill = new SolidBrush(Color.FromArgb(36, color))) g.FillPath(fill, area);
+                using (Brush fill = new SolidBrush(Color.FromArgb(30, color))) g.FillPath(fill, area);
             }
             using (Pen line = new Pen(color, 1.5f * s) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawCurve(line, points, 0.4f);
             PointF now = points[count - 1];

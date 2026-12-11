@@ -224,8 +224,29 @@ namespace Netlane {
             base.OnKeyDown(args);
         }
         protected override void OnMouseDown(MouseEventArgs args) {
-            if (Enabled && items.Length > 0) { Focus(); SelectedIndex = Math.Max(0, Math.Min(items.Length - 1, args.X * items.Length / Math.Max(1, Width))); }
+            if (Enabled && items.Length > 0) {
+                Focus();
+                RectangleF[] cells;
+                using (Graphics g = CreateGraphics()) cells = Cells(g);
+                for (int i = 0; i < cells.Length; i++) if (args.X < cells[i].Right || i == cells.Length - 1) { SelectedIndex = i; break; }
+            }
             base.OnMouseDown(args);
+        }
+        // Each segment is as wide as its caption plus the same padding, and the room left over is shared
+        // evenly: equal thirds crowded «HTTP/3» against the frame while «Авто» had space to spare.
+        internal RectangleF[] Cells(Graphics g) {
+            RectangleF[] cells = new RectangleF[items.Length];
+            if (items.Length == 0) return cells;
+            float dpi = g.DpiX / 96f, inset = 3 * dpi, room = Width - 2 * inset;
+            float[] widths = new float[items.Length];
+            float sum = 0;
+            for (int i = 0; i < items.Length; i++) { widths[i] = TextRenderer.MeasureText(g, items[i], Font, Size.Empty, TextFormatFlags.NoPadding).Width + 16 * dpi; sum += widths[i]; }
+            float extra = (room - sum) / items.Length, x = inset;
+            for (int i = 0; i < items.Length; i++) {
+                float width = sum > room ? room * widths[i] / sum : widths[i] + extra;
+                cells[i] = new RectangleF(x, inset, width, Height - 2 * inset); x += width;
+            }
+            return cells;
         }
         protected override void OnPaint(PaintEventArgs args) {
             Graphics g = Prepare(args);
@@ -235,9 +256,9 @@ namespace Netlane {
                 using (Pen edge = new Pen(ShowFocus ? Theme.Accent : Theme.Line)) g.DrawPath(edge, frame);
             }
             if (items.Length == 0) return;
-            float cell = (Width - 2 * inset) / items.Length;
+            RectangleF[] cells = Cells(g);
             for (int i = 0; i < items.Length; i++) {
-                RectangleF area = new RectangleF(inset + i * cell, inset, cell, Height - 2 * inset);
+                RectangleF area = cells[i];
                 if (i == selected) using (GraphicsPath pill = Shapes.Round(area, radius - inset)) {
                     using (Brush fill = new SolidBrush(Theme.Raised)) g.FillPath(fill, pill);
                     using (Pen edge = new Pen(Theme.LineStrong)) g.DrawPath(edge, pill);

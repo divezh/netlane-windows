@@ -447,7 +447,8 @@ namespace Netlane {
                 parts.Add(left <= TimeSpan.FromDays(1) ? "до " + end.Value.ToLocalTime().ToString("HH:mm", Russian) : "до " + end.Value.ToLocalTime().ToString(end.Value.Year == nowUtc.Year ? "dd.MM" : "dd.MM.yyyy", Russian));
             }
             if (s.QuotaBytes > 0) parts.Add(Usage(s, "/"));
-            return parts.Count == 0 ? null : String.Join(" · ", parts);
+            // The panel reports the account and it has neither an end nor a quota: say so instead of nothing.
+            return parts.Count == 0 ? (s.AccountStatus == "active" ? "без срока и лимита" : null) : String.Join(" · ", parts);
         }
         // Full, for «Серверы»: «Доступ до 17.11.2026 03:00 · Трафик за ноябрь: 12,4 из 50 ГБ (25%)».
         internal static string Details(Subscription s) {

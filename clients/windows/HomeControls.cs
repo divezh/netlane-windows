@@ -12,10 +12,29 @@ namespace Netlane {
     // arrows move the keyboard row and Enter picks it. More rows than fit scroll with the wheel.
     // The table carries its own two actions: a refresh glyph in the «Пинг» header checks every server,
     // and a dashed last row adds a subscription or a server.
+    // A server of the session that carries a panel route: how much goes through it and whether it works.
+    internal enum RouteState { Idle, Up, Down }
+    internal sealed class RouteMark {
+        internal int Sites, Programs;
+        internal RouteState State;
+        // «маршрут · 2 адреса, 1 программа», or what is wrong with it.
+        internal string Text {
+            get {
+                if (State == RouteState.Down) return "маршрут не работает";
+                List<string> parts = new List<string>();
+                if (Sites > 0) parts.Add(SessionStats.Count(Sites, "адрес", "адреса", "адресов"));
+                if (Programs > 0) parts.Add(SessionStats.Count(Programs, "программа", "программы", "программ"));
+                return "маршрут · " + String.Join(", ", parts);
+            }
+        }
+        internal Color Dot { get { return State == RouteState.Up ? Theme.Protected : State == RouteState.Down ? Theme.Danger : Theme.Faint; } }
+    }
+
     internal sealed class LocationsTable : ThemedControl {
         internal const string AddText = "Добавить подписку или сервер";
         readonly List<Server> servers = new List<Server>();
         Dictionary<string, string> pings = new Dictionary<string, string>();
+        Dictionary<string, RouteMark> routes = new Dictionary<string, RouteMark>();
         readonly ToolTip tip = new ToolTip { InitialDelay = 400 };
         readonly Timer spin = new Timer { Interval = 50 };
         string selectedId;
@@ -36,6 +55,15 @@ namespace Netlane {
             ClampScroll();
             Invalidate();
         }
+        internal void SetRoutes(Dictionary<string, RouteMark> marks) { routes = marks ?? new Dictionary<string, RouteMark>(); Invalidate(); }
+        internal RouteMark RouteFor(int row) { RouteMark mark; return row >= 0 && row < servers.Count && routes.TryGetValue(servers[row].Id, out mark) ? mark : null; }
+        // Ping colours: under 80 ms plain, under 150 ms yellow, slower orange, none red.
+        internal static Color PingColor(string ping, Color plain) {
+            if (ping == "нет ответа") return Theme.Danger;
+            int ms;
+            if (ping == null || !Int32.TryParse(ping.Replace("мс", "").Trim(), out ms)) return plain;
+            return ms < 80 ? plain : ms < 150 ? Theme.Caution : Theme.Warning;
+        }
         internal int RowCount { get { return servers.Count; } }
         internal string SelectedName { get { Server s = servers.FirstOrDefault(x => x.Id == selectedId); return s == null ? null : s.Name; } }
         internal string PingFor(int row) { string ping; return row >= 0 && row < servers.Count && pings.TryGetValue(servers[row].Id, out ping) ? ping : null; }
@@ -43,8 +71,8 @@ namespace Netlane {
         // The refresh glyph turns while every server is being pinged and ignores clicks then.
         internal bool Checking { get { return checking; } set { if (checking == value) return; checking = value; if (value) spin.Start(); else { spin.Stop(); spinAngle = 0; } Invalidate(); } }
         string note;
-        // «Пинг проверен 2 мин назад»: drawn under the add row.
-        internal string Note { get { return note; } set { if (note == value) return; note = value; Invalidate(); } }
+        // «проверен 2 мин назад»: told by the refresh glyph's tooltip, not drawn.
+        internal string Note { get { return note; } set { note = value; } }
         internal bool PingEnabled { get { return pingEnabled; } set { if (pingEnabled == value) return; pingEnabled = value; Invalidate(); } }
         internal void RequestPing() { if (!Enabled || !pingEnabled || checking) return; Action handler = PingRequested; if (handler != null) handler(); }
         internal void RequestAdd() { if (!Enabled) return; Action handler = AddRequested; if (handler != null) handler(); }
@@ -55,9 +83,9 @@ namespace Netlane {
         int Total { get { return servers.Count + 1; } }
         int HeaderHeight { get { return (int)(28 * scale); } }
         int RowHeight { get { return (int)(36 * scale); } }
-        int VisibleRows { get { return Math.Max(1, (Height - HeaderHeight - (int)(28 * scale)) / Math.Max(1, RowHeight)); } }
+        int VisibleRows { get { return Math.Max(1, (Height - HeaderHeight - (int)(8 * scale)) / Math.Max(1, RowHeight)); } }
         // Header, every row and the ping note under the add row: the height the table needs to show everything.
-        internal int ContentHeight { get { float s; using (Graphics g = CreateGraphics()) s = g.DpiX / 96f; return (int)(28 * s) + (int)(4 * s) + Total * (int)(36 * s) + (int)(28 * s); } }
+        internal int ContentHeight { get { float s; using (Graphics g = CreateGraphics()) s = g.DpiX / 96f; return (int)(28 * s) + (int)(4 * s) + Total * (int)(36 * s) + (int)(8 * s); } }
         void ClampScroll() { first = Math.Max(0, Math.Min(first, Total - VisibleRows)); }
         internal Rectangle RowBounds(int row) { return new Rectangle(0, HeaderHeight + (int)(4 * scale) + (row - first) * RowHeight, Width, RowHeight - (int)(2 * scale)); }
         int RowAt(Point point) {
@@ -70,7 +98,7 @@ namespace Netlane {
             int row = RowAt(args.Location);
             bool overRefresh = RefreshBounds.Contains(args.Location);
             if (row != hoverRow || overRefresh != hoverRefresh) {
-                if (overRefresh != hoverRefresh) tip.SetToolTip(this, overRefresh ? (checking ? "Проверяю пинг…" : "Проверить пинг всех серверов") : "");
+                if (overRefresh != hoverRefresh) tip.SetToolTip(this, overRefresh ? (checking ? "Проверяю пинг…" : "Проверить пинг всех серверов" + (String.IsNullOrEmpty(note) ? "" : "\nПинг " + note)) : "");
                 hoverRow = row; hoverRefresh = overRefresh;
                 Cursor = row >= 0 || (overRefresh && pingEnabled && !checking) ? Cursors.Hand : Cursors.Default; Invalidate();
             }
@@ -133,15 +161,22 @@ namespace Netlane {
                     Flags.DrawBadge(g, new Rectangle(box.X + pad, box.Y + (box.Height - flagHeight) / 2, flagWidth, flagHeight), server.Country, server.Name);
                     int textLeft = box.X + pad + flagWidth + (int)(12 * scale);
                     Color ink = !Enabled ? Theme.Faint : selected ? Theme.Ink : Theme.Muted;
-                    TextRenderer.DrawText(g, server.Name ?? server.Hostname, selected ? bold : body, new Rectangle(textLeft, box.Y, Math.Max(0, Width - pad - pingWidth - transportWidth - textLeft - (int)(8 * scale)), box.Height), selected ? (Enabled ? Theme.Ink : Theme.Faint) : ink, flags | TextFormatFlags.Left);
-                    TextRenderer.DrawText(g, server.EffectiveProtocol == "http3" ? "HTTP/3" : "HTTP/2", small, new Rectangle(Width - pad - pingWidth - transportWidth, box.Y, transportWidth, box.Height), Theme.Faint, flags | TextFormatFlags.Left);
+                    int nameWidth = Math.Max(0, Width - pad - pingWidth - transportWidth - textLeft - (int)(8 * scale));
+                    RouteMark mark; routes.TryGetValue(server.Id, out mark);
+                    if (mark == null) TextRenderer.DrawText(g, server.Name ?? server.Hostname, selected ? bold : body, new Rectangle(textLeft, box.Y, nameWidth, box.Height), selected ? (Enabled ? Theme.Ink : Theme.Faint) : ink, flags | TextFormatFlags.Left);
+                    else {
+                        // A route server: its name over a small line with a state dot — how much goes through it.
+                        int half = box.Height / 2;
+                        TextRenderer.DrawText(g, server.Name ?? server.Hostname, selected ? bold : body, new Rectangle(textLeft, box.Y + (int)(1 * scale), nameWidth, half), selected ? (Enabled ? Theme.Ink : Theme.Faint) : ink, flags | TextFormatFlags.Left);
+                        float d = 6 * scale, cy = box.Y + half + (half - 2 * scale) / 2f;
+                        using (Brush dot = new SolidBrush(Enabled ? mark.Dot : Theme.Faint)) g.FillEllipse(dot, textLeft, cy - d / 2, d, d);
+                        int captionLeft = textLeft + (int)(d + 5 * scale);
+                        // The caption may run under the transport column: the transport sits in the top line of such a row.
+                        TextRenderer.DrawText(g, mark.Text, caption, new Rectangle(captionLeft, box.Y + half - (int)(1 * scale), Math.Max(0, Width - pad - pingWidth - captionLeft - (int)(8 * scale)), half), mark.State == RouteState.Down && Enabled ? Theme.Danger : Theme.Faint, flags | TextFormatFlags.Left);
+                    }
+                    TextRenderer.DrawText(g, server.EffectiveProtocol == "http3" ? "HTTP/3" : "HTTP/2", small, new Rectangle(Width - pad - pingWidth - transportWidth, box.Y + (mark == null ? 0 : (int)(1 * scale)), transportWidth, mark == null ? box.Height : box.Height / 2), Theme.Faint, flags | TextFormatFlags.Left);
                     string ping; pings.TryGetValue(server.Id, out ping);
-                    TextRenderer.DrawText(g, String.IsNullOrEmpty(ping) ? "—" : ping, body, new Rectangle(Width - pad - pingWidth, box.Y, pingWidth, box.Height), ping == "нет ответа" ? Theme.Warning : ink, flags | TextFormatFlags.Right);
-                }
-                // When pings were last checked, right under the add row when it is in view.
-                if (!String.IsNullOrEmpty(Note) && Total <= first + VisibleRows) {
-                    Rectangle add = RowBounds(servers.Count);
-                    TextRenderer.DrawText(g, Note, caption, new Rectangle(pad, add.Bottom + (int)(6 * scale), Width - 2 * pad, (int)(18 * scale)), Theme.Faint, flags | TextFormatFlags.Left);
+                    TextRenderer.DrawText(g, String.IsNullOrEmpty(ping) ? "—" : ping, body, new Rectangle(Width - pad - pingWidth, box.Y, pingWidth, box.Height), Enabled ? PingColor(ping, ink) : ink, flags | TextFormatFlags.Right);
                 }
                 // A thin rail on the right edge says there is more than fits.
                 if (Total > VisibleRows) {
@@ -185,15 +220,21 @@ namespace Netlane {
             SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
             AutoSize = false; Size = new Size(38, 20); Cursor = Cursors.Hand; Text = "";
         }
+        bool suspended;
+        // On, but not in force this session: a hollow track in the accent colour instead of a filled one.
+        internal bool Suspended { get { return suspended; } set { if (suspended == value) return; suspended = value; Invalidate(); } }
         protected override void OnPaint(PaintEventArgs args) {
             Graphics g = args.Graphics;
             g.Clear(Parent == null ? Theme.Ground : Parent.BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
             float inset = Theme.Px(g, 1), h = Height - 2 * inset;
             RectangleF track = new RectangleF(inset, inset, Width - 2 * inset, h);
-            bool on = Checked && Enabled;
-            using (GraphicsPath path = Shapes.Round(track, h / 2)) using (Brush fill = new SolidBrush(on ? Theme.Accent : Theme.LineStrong)) g.FillPath(fill, path);
+            bool on = Checked && Enabled, hollow = on && suspended;
+            using (GraphicsPath path = Shapes.Round(track, h / 2)) {
+                if (hollow) using (Pen edge = new Pen(Theme.Fade(Theme.Accent, 150), Theme.Px(g, 1.5f))) g.DrawPath(edge, path);
+                else using (Brush fill = new SolidBrush(on ? Theme.Accent : Theme.LineStrong)) g.FillPath(fill, path);
+            }
             float knob = h - Theme.Px(g, 6), x = Checked ? track.Right - knob - Theme.Px(g, 3) : track.X + Theme.Px(g, 3);
-            using (Brush fill = new SolidBrush(on ? Theme.AccentInk : Enabled ? Theme.Ink : Theme.Faint)) g.FillEllipse(fill, x, track.Y + Theme.Px(g, 3), knob, knob);
+            using (Brush fill = new SolidBrush(hollow ? Theme.Fade(Theme.Accent, 150) : on ? Theme.AccentInk : Enabled ? Theme.Ink : Theme.Faint)) g.FillEllipse(fill, x, track.Y + Theme.Px(g, 3), knob, knob);
             if (Focused && ShowFocusCues) using (GraphicsPath path = Shapes.Round(new RectangleF(.5f, .5f, Width - 1, Height - 1), Height / 2f)) using (Pen edge = new Pen(Theme.Ink)) g.DrawPath(edge, path);
         }
     }

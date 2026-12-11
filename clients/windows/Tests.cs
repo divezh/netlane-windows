@@ -123,6 +123,33 @@ namespace Netlane {
             Check(config.Contains("[listener.socks]\naddress = \"127.0.0.1:"+ClientState.DefaultProxyPort+"\"")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"Proxy mode: a local SOCKS listener, no tunnel, no Kill Switch.");
             Check(MainForm.ProxyNote(3090).Contains("127.0.0.1:3090")&&MainForm.ProxyNote(3090).Contains("Throne"),"The user is told where the proxy listens.");
         }
+        // 0.9.16 main screen: route rows, a Kill Switch suspended for the session, ping colours, the transport
+        // segments, plural forms and the account line without limits.
+        static void HomeLookTests() {
+            Check(SessionStats.Count(1,"адрес","адреса","адресов")=="1 адрес"&&SessionStats.Count(3,"адрес","адреса","адресов")=="3 адреса"&&SessionStats.Count(11,"адрес","адреса","адресов")=="11 адресов"&&SessionStats.Count(31,"адрес","адреса","адресов")=="31 адрес"&&SessionStats.Count(141,"адрес","адреса","адресов")=="141 адрес"&&SessionStats.Count(112,"адрес","адреса","адресов")=="112 адресов","Russian plural forms.");
+            Check(LocationsTable.PingColor("16 мс",Theme.Ink)==Theme.Ink&&LocationsTable.PingColor("84 мс",Theme.Ink)==Theme.Caution&&LocationsTable.PingColor("210 мс",Theme.Ink)==Theme.Warning&&LocationsTable.PingColor("нет ответа",Theme.Ink)==Theme.Danger&&LocationsTable.PingColor(null,Theme.Ink)==Theme.Ink,"Ping colours: plain, yellow, orange, red.");
+            Check(new RouteMark{Sites=2,Programs=1,State=RouteState.Up}.Text=="маршрут · 2 адреса, 1 программа"&&new RouteMark{Sites=141,State=RouteState.Idle}.Text=="маршрут · 141 адрес"&&new RouteMark{Sites=3,State=RouteState.Down}.Text=="маршрут не работает","Route row captions.");
+            Subscription open=new Subscription{AccountStatus="active"};
+            Check(Account.Summary(open,DateTime.UtcNow)=="без срока и лимита"&&Account.Summary(new Subscription(),DateTime.UtcNow)==null,"An account without an end or a quota says so; an old panel says nothing.");
+            using (SegmentedControl transport=new SegmentedControl{Items=new[]{"Авто","HTTP/2","HTTP/3"},Size=new Size(180,32)}) using (Graphics g=transport.CreateGraphics()) {
+                RectangleF[] cells=transport.Cells(g);
+                bool roomy=true;
+                for (int i=0;i<cells.Length;i++) roomy&=cells[i].Width>=TextRenderer.MeasureText(g,transport.Items[i],transport.Font,Size.Empty,TextFormatFlags.NoPadding).Width+8;
+                Check(roomy&&Math.Abs(cells[2].Right-(180-3*g.DpiX/96f))<1,"Every transport segment holds its caption with padding and the last ends at the frame.");
+            }
+            using (MainForm f=new MainForm(true,"routes",ConnectionView.Connected)) {
+                f.Show();Application.DoEvents();
+                Check(f.KillSuspendedForTests,"Another VPN turned Kill Switch off for the session: the switch shows it.");
+                List<Control> all=AllControls(f);
+                Check(all.Any(c=>c is Label&&c.Visible&&c.Text=="Kill Switch · выкл. на сеанс"),"…and its caption says so.");
+                Check(!all.Any(c=>c is Label&&c.Visible&&c.Text=="Профиль зашифрован Windows"),"The footer no longer carries the encryption cue.");
+                if (EngineSpec.SupportsApplications&&EngineSpec.SupportsApplicationNames) {
+                    RouteMark first=f.RouteMarkForTests(1), second=f.RouteMarkForTests(2);
+                    Check(f.RouteMarkForTests(0)==null&&first!=null&&first.State==RouteState.Up&&first.Sites==2&&first.Programs==1,"The route server row: its route and a working tunnel.");
+                    Check(second!=null&&second.State==RouteState.Down,"The route server that is down says so in its row.");
+                }
+            }
+        }
         // The wheel over a settings field: the page scrolls unless the field has lines of its own to scroll.
         // The settings are an embedded form inside the main window, so the window that has to be active is
         // the main one (0.9.9 checked the embedded form, which is never active, and the wheel did nothing).
@@ -339,10 +366,16 @@ namespace Netlane {
                 Application.DoEvents();List<Control> all=AllControls(f);
                 DarkButton action=(DarkButton)all.First(c=>c is DarkButton&&c.Visible&&c.Text=="Отключиться");
                 Check(action.Kind==ButtonKind.Stop&&action.Enabled,"Connected: the action is the red «Отключиться».");
-                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Защищено"),"Connected: «Защищено» in the page header.");
+                // Only the set's sites go through the tunnel: «Подключено» and «выборочно», not «Защищено».
+                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title==MainForm.SelectiveTitle&&c.Subtitle.EndsWith(" · выборочно")),"Connected with a selective set: «Подключено · выборочно» in the page header.");
+                string selectiveSet=f.State.SelectedRuleSetId;
+                f.State.SelectRuleSet(f.State.AvailableRuleSets.First(r=>r.Routing.Mode=="general").Id);Application.DoEvents();
+                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Защищено"&&!c.Subtitle.Contains("выборочно")&&!c.Subtitle.Contains("UDP")&&!c.Subtitle.Contains("TCP")),"Connected with all traffic: «Защищено» in the page header, no «UDP/TCP».");
+                f.State.SelectRuleSet(selectiveSet);Application.DoEvents();
                 Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Subtitle.Contains("HTTP/2")&&c.Subtitle.StartsWith("Амстердам")),"Connected: location and protocol under the status.");
                 Check(all.Any(c=>c is Label&&c.Visible&&c.Text.StartsWith("В сети 00:42:17")),"Connected: session time under the big button.");
-                Check(all.Any(c=>c is Label&&c.Visible&&c.Text.Contains("↓ 1,8 ГБ")&&c.Text.Contains("↑ 210,0 МБ")),"Connected: received and sent under the big button.");
+                Check(all.OfType<SpeedGraph>().Any(c=>c.Visible&&c.Totals=="За сеанс ↓ 1,8 ГБ · ↑ 210,0 МБ"),"Connected: received and sent for the session under the speed plot.");
+                Check(!all.Any(c=>c is Label&&c.Visible&&c.Text.StartsWith("В сети")&&c.Text.Contains("↓")),"Connected: the line under the big button keeps only the time.");
                 LocationsTable table=(LocationsTable)all.First(c=>c is LocationsTable);
                 Check(table.Visible&&table.RowCount==2&&table.SelectedName=="Амстердам","Two locations: both are rows of the table: "+table.RowCount);
                 if(Type.GetType("Mono.Runtime")==null)foreach(string caption in new[]{"Ваш IP","Набор правил","Транспорт","DNS","Kill Switch"}){Label label=all.OfType<Label>().FirstOrDefault(c=>c.Text==caption);Check(label!=null&&TextRenderer.MeasureText(label.Text,label.Font).Width<=label.Width,"Session caption fits in the interface font: "+caption+(label==null?"":" "+TextRenderer.MeasureText(label.Text,label.Font).Width+"/"+label.Width));}
@@ -402,7 +435,7 @@ namespace Netlane {
                 Check(pickedId==f.State.Servers[1].Id,"A click on a row picks that location.");
                 Pump(f.CheckPings());
                 Check(table.PingFor(0)=="31 мс"&&f.PingsForTests.Count==2&&f.PingsForTests[f.State.Servers[1].Id]=="нет ответа","Ping check measures every server and updates the table.");
-                Check(!table.Checking&&f.PingNoteForTests=="Пинг проверен только что","After a ping check the note under the table says when: "+f.PingNoteForTests);
+                Check(!table.Checking&&f.PingNoteForTests=="проверен только что","After a ping check the refresh tooltip says when: "+f.PingNoteForTests);
                 Server chosen=f.State.SelectedServer;string before=chosen.Transport;f.SetTransport("http3");f.RefreshState();
                 Check(chosen.EffectiveProtocol=="http3"&&chosen.Transport=="http3"&&f.TransportIndexForTests==2,"The transport switch on the main page sets the selected server's transport.");
                 f.SetTransport("auto");f.RefreshState();
@@ -527,7 +560,7 @@ namespace Netlane {
                 StatusBlock status = (StatusBlock)AllControls(main).First(c => c is StatusBlock);
                 Server selected = main.State.SelectedServer; int changed = 0; main.State.Changed += delegate { changed++; };
                 settings.SetProtocol(selected.Id, "http3"); Application.DoEvents();
-                Check(selected.EffectiveProtocol == "http3" && selected.Transport == "http3" && changed > 0 && status.Subtitle.Contains("HTTP/3 · UDP"), "Protocol changed in settings reaches the state and the main window: " + status.Subtitle);
+                Check(selected.EffectiveProtocol == "http3" && selected.Transport == "http3" && changed > 0 && status.Subtitle.Contains("HTTP/3") && !status.Subtitle.Contains("UDP"), "Protocol changed in settings reaches the state and the main window: " + status.Subtitle);
                 Check(settings.RenameServer(selected.Id, "   ") != null && settings.RenameServer(selected.Id, new string('x', 65)) != null && selected.Name != "   ", "Empty or long names are rejected.");
                 Check(settings.RenameServer(selected.Id, "Амстердам") == null && selected.Name == "Амстердам" && status.Subtitle.StartsWith("Амстердам"), "Rename reaches the card.");
                 settings.SetCountry(selected.Id, "NL"); Check(selected.Country == "NL", "Flag change.");
@@ -1311,6 +1344,7 @@ namespace Netlane {
                 ServerRouteTests();
                 ConsoleStopTests();
                 SettingsWheelTests();
+                HomeLookTests();
                 StateTests();
                 SubscriptionTests();
                 SubscriptionUiTests();
