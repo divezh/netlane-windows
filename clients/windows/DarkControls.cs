@@ -327,12 +327,14 @@ namespace Netlane {
         protected override void OnPaint(PaintEventArgs args) {
             args.Graphics.Clear(Parent == null ? MainForm.Ground : Parent.BackColor); args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             bool danger = Kind == ButtonKind.Danger, stop = Kind == ButtonKind.Stop && Enabled;
-            Color background = stop ? (hover ? Theme.StopHover : Theme.Stop) : Enabled && Primary ? Theme.Accent : danger ? (hover && Enabled ? Theme.Soft(Theme.Danger) : (Parent == null ? Theme.Ground : Parent.BackColor)) : hover && Enabled ? Theme.Raised : Theme.Card;
+            // «Отключиться» is an ordinary action, not an alarm: an outlined button that turns red only on hover.
+            Color background = stop ? (hover ? Theme.Blend(Theme.Danger, Theme.Card, 28) : Theme.Card) : Enabled && Primary ? Theme.Accent : danger ? (hover && Enabled ? Theme.Soft(Theme.Danger) : (Parent == null ? Theme.Ground : Parent.BackColor)) : hover && Enabled ? Theme.Raised : Theme.Card;
             if (pressed && Enabled) background = Theme.Darken(background, 12);
-            Color foreground = !Enabled ? Theme.Faint : stop ? Color.White : Primary ? Theme.AccentInk : danger ? Theme.Danger : ForeColor;
+            Color foreground = !Enabled ? Theme.Faint : stop ? (hover ? Theme.Danger : Theme.Ink) : Primary ? Theme.AccentInk : danger ? Theme.Danger : ForeColor;
             using (GraphicsPath path = Shapes.Round(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Theme.Px(args.Graphics, Theme.RadiusControl))) {
                 using (Brush fill = new SolidBrush(background)) args.Graphics.FillPath(fill, path);
-                if ((!Primary || !Enabled) && !stop) using (Pen border = new Pen(danger && Enabled ? Theme.Fade(Theme.Danger, 110) : Theme.Line)) args.Graphics.DrawPath(border, path);
+                if (stop) using (Pen border = new Pen(hover ? Theme.Fade(Theme.Danger, 200) : Theme.LineStrong, Theme.Px(args.Graphics, 1.2f))) args.Graphics.DrawPath(border, path);
+                else if (!Primary || !Enabled) using (Pen border = new Pen(danger && Enabled ? Theme.Fade(Theme.Danger, 110) : Theme.Line)) args.Graphics.DrawPath(border, path);
             }
             float dpi = args.Graphics.DpiX / 96f;
             Rectangle text = ClientRectangle; text.Inflate(-(int)Theme.Px(args.Graphics, Glyph == ButtonGlyph.None ? 12 : 6), 0);

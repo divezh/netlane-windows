@@ -21,9 +21,19 @@ namespace Netlane {
         public string Transport { get; set; }
         // In "auto": the transport that last connected (null → HTTP/3 first).
         public string AutoProtocol { get; set; }
+        // When «Авто» last fell back to HTTP/2 (ISO 8601 UTC). The fallback is kept for a while, then HTTP/3
+        // is tried again: one network that blocked UDP (or another VPN in the way) must not pin HTTP/2 for good.
+        public string AutoFallbackAt { get; set; }
+        internal static readonly TimeSpan AutoFallbackLifetime = TimeSpan.FromHours(6);
         [ScriptIgnore] public bool AutoTransport { get { return Transport == "auto"; } }
         // What the engine is started with.
-        [ScriptIgnore] public string EffectiveProtocol { get { return Transport == "auto" ? (AutoProtocol ?? "http3") : Transport ?? Protocol; } }
+        [ScriptIgnore] public string EffectiveProtocol { get { return Transport == "auto" ? AutoChoice(DateTime.UtcNow) : Transport ?? Protocol; } }
+        internal string AutoChoice(DateTime nowUtc) {
+            if (AutoProtocol != "http2") return "http3";
+            DateTime at;
+            bool fresh = AutoFallbackAt != null && DateTime.TryParse(AutoFallbackAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out at) && nowUtc - at.ToUniversalTime() < AutoFallbackLifetime;
+            return fresh ? "http2" : "http3";
+        }
         // Servers from a subscription: its Id and the node id in its feed; null when added by hand.
         public string SubscriptionId { get; set; }
         public string RemoteId { get; set; }
@@ -203,17 +213,28 @@ namespace Netlane {
             // Programs and second tunnels need the extended engine; the plain build keeps the sites only.
             bool extended = EngineSpec.SupportsApplications && EngineSpec.SupportsApplicationNames;
             foreach (ServerRoute route in source.ManagedRoutes) {
-                if (route.Server == server.RemoteId) {
-                    result.VpnDestinations.AddRange(route.Destinations);
-                    if (extended) result.VpnApplications.AddRange(route.Applications);
-                    continue;
-                }
-                if (!extended) continue;
-                Server target = Servers.FirstOrDefault(s => s.SubscriptionId == source.Id && s.RemoteId == route.Server && !s.Orphaned);
-                if (target == null) continue;
-                Profile endpoint = target.ToProfile();
+                if (route.Server != server.RemoteId) continue;
+                result.VpnDestinations.AddRange(route.Destinations);
+                if (extended) result.VpnApplications.AddRange(route.Applications);
+            }
+            foreach (KeyValuePair<Server, ServerRoute> via in ViaTargets(server)) {
+                Profile endpoint = via.Key.ToProfile();
                 endpoint.AntiDpi = AntiDpi;
-                result.Via.Add(new ViaRoute { Name = target.Name, Server = endpoint, Destinations = new List<string>(route.Destinations), Applications = new List<string>(route.Applications) });
+                result.Via.Add(new ViaRoute { Name = via.Key.Name, Server = endpoint, Destinations = new List<string>(via.Value.Destinations), Applications = new List<string>(via.Value.Applications) });
+            }
+            return result;
+        }
+        // The panel's routes through other servers of the subscription for a session on this server, in
+        // the order the session runs them (route N of the engine events): the target server and its route.
+        internal List<KeyValuePair<Server, ServerRoute>> ViaTargets(Server server) {
+            List<KeyValuePair<Server, ServerRoute>> result = new List<KeyValuePair<Server, ServerRoute>>();
+            Subscription source = server == null ? null : Subscriptions.FirstOrDefault(sub => sub.Id == server.SubscriptionId);
+            if (source == null || source.ManagedRoutes == null || server.RemoteId == null) return result;
+            if (!EngineSpec.SupportsApplications || !EngineSpec.SupportsApplicationNames) return result;
+            foreach (ServerRoute route in source.ManagedRoutes) {
+                if (route.Server == server.RemoteId) continue;
+                Server target = Servers.FirstOrDefault(s => s.SubscriptionId == source.Id && s.RemoteId == route.Server && !s.Orphaned);
+                if (target != null) result.Add(new KeyValuePair<Server, ServerRoute>(target, route));
             }
             return result;
         }

@@ -5,6 +5,12 @@ using System.Net.NetworkInformation;
 namespace Netlane {
     // Session line under the connect ring: "00:42:17 · ↓ 1,8 ГБ · ↑ 210,0 МБ".
     internal static class SessionStats {
+        // «1 адрес», «3 адреса», «31 адрес», «12 адресов».
+        internal static string Count(int n, string one, string few, string many) {
+            int tens = n % 100, units = n % 10;
+            string word = tens >= 11 && tens <= 14 ? many : units == 1 ? one : units >= 2 && units <= 4 ? few : many;
+            return n + " " + word;
+        }
         internal static string FormatDuration(TimeSpan span) {
             if (span < TimeSpan.Zero) span = TimeSpan.Zero;
             long hours = (long)Math.Floor(span.TotalHours);
