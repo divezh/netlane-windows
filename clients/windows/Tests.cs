@@ -1253,6 +1253,13 @@ namespace Netlane {
                 // Working beside another VPN: the engine needs a /32 route to its endpoint through the physical gateway.
                 Check(RouteException.AddArguments(IPAddress.Parse("203.0.113.10"),IPAddress.Parse("192.0.2.1"),7)=="add 203.0.113.10 mask 255.255.255.255 192.0.2.1 metric 1 if 7","Endpoint route must be a host route through the physical gateway with metric 1.");
                 Check(RouteException.DeleteArguments(IPAddress.Parse("203.0.113.10"))=="delete 203.0.113.10","Removing the endpoint route names it without a mask.");
+                // Radmin VPN: a virtual Ethernet adapter with gateway 26.0.0.1 and a lower index than the
+                // real card, but a default route with a far higher metric.
+                Check(RouteException.ChooseIndex(new[]{7,12},new Dictionary<int,int>{{7,9256},{12,35}})==12,"The adapter with the cheaper default route carries the internet, not the lower index.");
+                Check(RouteException.ChooseIndex(new[]{12,7},new Dictionary<int,int>{{12,35}})==12,"An adapter without a default route comes last.");
+                Check(RouteException.ChooseIndex(new[]{12,7},new Dictionary<int,int>())==7,"Without metrics the lower index wins, as before.");
+                Check(!RouteException.NeedsRoute(12u,new[]{7,12}),"The endpoint already leaves through a real-looking link: no pinned route.");
+                Check(RouteException.NeedsRoute(30u,new[]{7,12}),"The endpoint would go into a PPP or tunnel VPN: pin it to the real link.");
                 Check(RouteException.ToUInt(IPAddress.Parse("1.2.3.4"))==BitConverter.ToUInt32(new byte[]{1,2,3,4},0),"Endpoint address must use the IP helper byte order.");
                 Check(RouteException.Resolve(null).Count==0&&RouteException.Resolve("").Count==0&&RouteException.Resolve("localhost").Count==0,"Loopback and empty host names never get a route.");
                 // Redesign: palette and state styles (docs/superpowers/specs/2026-11-03-windows-client-redesign-design.md).
