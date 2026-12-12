@@ -380,7 +380,7 @@ namespace Netlane {
                 if(Type.GetType("Mono.Runtime")==null)foreach(string caption in new[]{"Ваш IP","Набор правил","Транспорт"}){Label label=all.OfType<Label>().FirstOrDefault(c=>c.Text==caption);Check(label!=null&&TextRenderer.MeasureText(label.Text,label.Font).Width<=label.Width,"Session caption fits in the interface font: "+caption+(label==null?"":" "+TextRenderer.MeasureText(label.Text,label.Font).Width+"/"+label.Width));}
                 Check(!all.Any(c=>c is LinkLabel&&c.Visible&&(c.Text=="Проверить пинг"||c.Text=="Добавить ссылку…")),"Ping check and adding live in the table, not as links under it.");
                 Check(table.AddRowBounds.Bottom<=table.Height&&table.RefreshBounds.Right<=table.Width,"The add row and the refresh glyph fit the table: "+table.AddRowBounds+" / "+table.RefreshBounds);
-                Check(f.Size.Width==920&&f.Size.Height==560,"Default window is 920 × 560: "+f.Size);f.CenterHome();Check(f.HomeTopForTests>=24,"A tall page centres the columns instead of leaving the space below: "+f.HomeTopForTests);
+                Check(f.Size.Width==920&&f.Size.Height==610,"Default window is 920 × 610: "+f.Size);f.CenterHome();Check(f.StationForTests.Visible||f.HomeTopForTests>=24,"A tall page centres the columns instead of leaving the space below (the winter station takes that space when shown): "+f.HomeTopForTests);
                 List<NavItem> items=all.OfType<NavItem>().Where(c=>c.Visible).ToList();
                 Check(items.Count==MainForm.NavIds.Length&&items.Single(c=>c.Selected).Text=="Подключение","Navigation: six pages, «Подключение» first: "+items.Count);
                 Check(items.All(c=>c.Glyph==(string)c.Tag),"Every navigation item draws its own icon.");
@@ -396,6 +396,13 @@ namespace Netlane {
                           header.Width==graph.Width,"Session and server headers align at "+f.ClientSize);
                     int contentBottom=Math.Max(graph.PointToScreen(new Point(0,graph.Height)).Y,table.PointToScreen(new Point(0,Math.Min(table.Height,table.ContentHeight))).Y);
                     Check(Math.Abs(f.DividerBottomForTests-contentBottom)<=1,"The divider ends with the content at "+f.ClientSize+": "+f.DividerBottomForTests+"/"+contentBottom);
+                    var strip=f.StationForTests;
+                    if(size==normal) Check(strip.Available&&strip.Visible,"The default window shows the winter station: available "+strip.Available);
+                    if(strip.Visible) {
+                        Check(strip.PointToScreen(Point.Empty).Y>=contentBottom,"The winter station stays below the content at "+f.ClientSize+": "+strip.PointToScreen(Point.Empty).Y+"/"+contentBottom);
+                        Check(table.Height>=table.ContentHeight,"With the winter station the table still shows every location at "+f.ClientSize);
+                        Check(strip.Height<=(int)(124*f.DeviceDpi/96f)&&strip.Height>=(int)(100*f.DeviceDpi/96f),"The winter station keeps its size range: "+strip.Height);
+                    }
                     foreach(Control control in all) {
                         if(!control.Visible||control.Parent==null)continue;
                         Rectangle bounds=control.Bounds, client=control.Parent.ClientRectangle;
@@ -437,6 +444,8 @@ namespace Netlane {
                 f.Show();Application.DoEvents();
                 LocationsTable table=(LocationsTable)AllControls(f).First(c=>c is LocationsTable);
                 Check(table.Visible&&table.RowCount==sample.Value&&f.State.Servers.Count==sample.Value,sample.Key+": every location is a table row: "+table.RowCount);
+                // Many locations take the room first: the winter station shrinks or hides, the table keeps its rows.
+                Check(!f.StationForTests.Visible||table.Height>=table.ContentHeight,sample.Key+": the winter station never squeezes the locations");
             }
             using (MainForm f=new MainForm(true,null,ConnectionView.Idle)) {
                 f.Show();Application.DoEvents();List<Control> all=AllControls(f);

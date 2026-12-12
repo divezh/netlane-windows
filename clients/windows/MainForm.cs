@@ -22,6 +22,7 @@ namespace Netlane {
         // Account and feed line at the bottom of the navigation; a click refreshes the subscription.
         readonly SubscriptionRow subscriptionRow = new SubscriptionRow { Dock = DockStyle.Bottom, Height = 54, Margin = new Padding(0) };
         readonly StatusBlock statusBlock = new StatusBlock();
+        readonly StationStrip station = new StationStrip();
         readonly SpeedGraph speedGraph = new SpeedGraph { Dock = DockStyle.Top, Height = 110, Margin = new Padding(0) };
         readonly LocationsTable table = new LocationsTable { Dock = DockStyle.Fill, Margin = new Padding(0) };
         readonly TryCard tryCard = new TryCard { Dock = DockStyle.Top, Height = 104, Margin = new Padding(0) };
@@ -252,8 +253,8 @@ namespace Netlane {
             connection = connectionOverride ?? new Connection();
             Text = Program.ProductName + (dashboardDemo ? " · Предпросмотр" : ""); BackColor = Theme.Ground; ForeColor = Theme.Ink; Font = Theme.Font(Theme.BodySize);
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
-            // The default window is 920 × 560 (outer size) and never narrower than both columns need.
-            MinimumSize = new Size(860, 520); Size = new Size(920, 560); StartPosition = FormStartPosition.CenterScreen;
+            // The default window is 920 × 610 (outer size) and never narrower than both columns need.
+            MinimumSize = new Size(860, 520); Size = new Size(920, 610); StartPosition = FormStartPosition.CenterScreen;
             Icon = appIcon;
             dataDirectory = ProfileStore.DataDirectory;
             string notice = null;
@@ -385,8 +386,10 @@ namespace Netlane {
                 await SwitchTo(null, null);
             };
             footer.Controls.Add(version, 0, 0); footer.Controls.Add(footerNote, 2, 0);
+            homeFooter = footer;
 
-            homePage.Controls.Add(normalView); homePage.Controls.Add(emptyHost); homePage.Controls.Add(footer);
+            homePage.Controls.Add(normalView); homePage.Controls.Add(emptyHost); homePage.Controls.Add(station); homePage.Controls.Add(footer);
+            homePage.Resize += delegate { FitStation(); };
             pageHost.Controls.Add(homePage);
             Shown += delegate { EngineLog.Write("startup: shown in " + startupClock.ElapsedMilliseconds + " ms"); if (!previewOnly && publicIp == null && !ipChecking) CheckIp(0); };
             Controls.Add(pageHost); Controls.Add(side);
@@ -556,16 +559,69 @@ namespace Netlane {
             label.Paint += delegate(object sender, PaintEventArgs args) { using (Pen line = new Pen(Theme.Line)) args.Graphics.DrawLine(line, 0, label.Height - 1, label.Width, label.Height - 1); };
             return label;
         }
+        // The height both columns need: the tallest of the right column's states, so connecting or failing
+        // never moves the page, and the status with every location on the left.
+        int HomeNeed() {
+            int shared = sessionPane.Controls.Cast<Control>().Where(c => !liveOnly.Contains(c) && !idleOnly.Contains(c)).Sum(c => c.Height);
+            int rightNeed = Math.Max(shared + Math.Max(liveOnly.Sum(c => c.Height), idleOnly.Sum(c => c.Height)), errorPane.Controls.Cast<Control>().Sum(c => c.Height));
+            return Math.Max(topRow.Height + table.ContentHeight, rightNeed);
+        }
+        // The winter station takes only the room the content leaves: with many locations or a short window
+        // it shrinks, and below its smallest size it hides instead of squeezing the table.
+        // 62 picture rows at 2×: down to the moon and the Netlane sign; below 50 rows the station is too cut to show.
+        const int StationMax = 124, StationMin = 100, StationGap = 12;
+        bool fittingStation, stationRefitQueued;
+        Control homeFooter;
+        // Called while the window is still being laid out (a resize), so the change is applied with an explicit
+        // layout of the page and checked once more after the window's layout has finished.
+        void FitStation() { FitStation(false); }
+        void FitStation(bool settled) {
+            if (homePage == null || normalView == null || liveOnly == null || homeFooter == null || fittingStation) return;
+            fittingStation = true;
+            try {
+                float s = DeviceDpi / 96f;
+                // From the page itself, not from the current layout, which may still hold the stop's old space.
+                int room = homePage.DisplayRectangle.Height - homeFooter.Height - HomeNeed() - (int)(StationGap * s);
+                bool show = station.Available && Selected != null && view != ConnectionView.Error && room >= (int)(StationMin * s);
+                if (show) { int height = Math.Min(room, (int)(StationMax * s)); if (station.Height != height) station.Height = height; }
+                if (station.Visible != show) station.Visible = show;
+                homePage.PerformLayout(); CenterHomePadding();
+                // The sum is an estimate: whatever the columns would still draw below the page (or the rows the
+                // table would have to scroll) is taken from the stop, or the stop hides.
+                if (show && IsHandleCreated) {
+                    int overflow = ContentOverflow();
+                    if (overflow > 0) {
+                        int height = station.Height - overflow;
+                        if (height >= (int)(StationMin * s)) station.Height = height; else station.Visible = false;
+                        homePage.PerformLayout(); CenterHomePadding();
+                    }
+                }
+            } finally { fittingStation = false; }
+            if (!settled && IsHandleCreated && !stationRefitQueued) {
+                stationRefitQueued = true;
+                BeginInvoke((Action)delegate { stationRefitQueued = false; if (!IsDisposed) { FitStation(true); rightPane.Invalidate(); } });
+            }
+        }
+        // How far the visible content reaches below the page area: the left column with every location shown,
+        // the right column down to its last visible row.
+        int ContentOverflow() {
+            int left = normalView.PointToClient(table.PointToScreen(new Point(0, table.ContentHeight))).Y;
+            Panel pane = errorPane.Visible ? errorPane : sessionPane;
+            int right = 0;
+            foreach (Control c in pane.Controls) if (c.Visible) right = Math.Max(right, normalView.PointToClient(c.PointToScreen(new Point(0, c.Height))).Y);
+            return Math.Max(left, right) - normalView.ClientSize.Height;
+        }
+        internal StationStrip StationForTests { get { return station; } }
         // The empty space of a tall window goes above and below the content instead of only below it.
         internal void CenterHome() {
             if (normalView == null || liveOnly == null) return;
-            // The tallest of the right column's states, so connecting or failing never moves the page.
-            int shared = sessionPane.Controls.Cast<Control>().Where(c => !liveOnly.Contains(c) && !idleOnly.Contains(c)).Sum(c => c.Height);
-            int rightNeed = Math.Max(shared + Math.Max(liveOnly.Sum(c => c.Height), idleOnly.Sum(c => c.Height)), errorPane.Controls.Cast<Control>().Sum(c => c.Height));
-            int need = Math.Max(topRow.Height + table.ContentHeight, rightNeed);
-            int top = Math.Max(0, (normalView.Height - need) / 2 - homePage.Padding.Bottom);
-            if (normalView.Padding.Top != top) normalView.Padding = new Padding(0, top, 0, 0);
+            FitStation();
+            CenterHomePadding();
             rightPane.Invalidate();
+        }
+        void CenterHomePadding() {
+            int top = Math.Max(0, (normalView.Height - HomeNeed()) / 2 - homePage.Padding.Bottom);
+            if (normalView.Padding.Top != top) { normalView.Padding = new Padding(0, top, 0, 0); normalView.PerformLayout(); }
         }
         internal int HomeTopForTests { get { return normalView.Padding.Top; } }
         Panel rightPane;
@@ -639,6 +695,7 @@ namespace Netlane {
         void ShowView() {
             bool error = view == ConnectionView.Error;
             bool empty = Selected == null && !error;
+            FitStation();
             normalView.Visible = !empty;
             emptyHost.Visible = empty;
             sessionPane.Visible = !error;
