@@ -8,7 +8,7 @@ using System.Linq;
 using System.Windows.Forms;
 
 namespace Netlane {
-    // «Подключение»: locations as a plain table — flag, name, transport and ping. One click switches;
+    // «Подключение»: locations as a plain table — flag, name and ping. One click switches;
     // arrows move the keyboard row and Enter picks it. More rows than fit scroll with the wheel.
     // The table carries its own two actions: a refresh glyph in the «Пинг» header checks every server,
     // and a dashed last row adds a subscription or a server.
@@ -81,11 +81,12 @@ namespace Netlane {
 
         // Servers and then the add row.
         int Total { get { return servers.Count + 1; } }
-        int HeaderHeight { get { return (int)(28 * scale); } }
+        internal const int HeaderDip = 28;
+        int HeaderHeight { get { return (int)(HeaderDip * scale); } }
         int RowHeight { get { return (int)(36 * scale); } }
         int VisibleRows { get { return Math.Max(1, (Height - HeaderHeight - (int)(8 * scale)) / Math.Max(1, RowHeight)); } }
         // Header, every row and the ping note under the add row: the height the table needs to show everything.
-        internal int ContentHeight { get { float s; using (Graphics g = CreateGraphics()) s = g.DpiX / 96f; return (int)(28 * s) + (int)(4 * s) + Total * (int)(36 * s) + (int)(8 * s); } }
+        internal int ContentHeight { get { float s; using (Graphics g = CreateGraphics()) s = g.DpiX / 96f; return (int)(HeaderDip * s) + (int)(4 * s) + Total * (int)(36 * s) + (int)(8 * s); } }
         void ClampScroll() { first = Math.Max(0, Math.Min(first, Total - VisibleRows)); }
         internal Rectangle RowBounds(int row) { return new Rectangle(0, HeaderHeight + (int)(4 * scale) + (row - first) * RowHeight, Width, RowHeight - (int)(2 * scale)); }
         int RowAt(Point point) {
@@ -137,13 +138,12 @@ namespace Netlane {
         protected override void OnPaint(PaintEventArgs args) {
             Graphics g = Prepare(args);
             scale = g.DpiX / 96f;
-            int pad = (int)(12 * scale), pingWidth = (int)(74 * scale), transportWidth = (int)(72 * scale);
+            int pad = (int)(12 * scale), pingWidth = (int)(74 * scale);
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
-            using (Font caption = Theme.Font(Theme.CaptionSize)) using (Font body = Theme.Font(Theme.BodySize + 0.5f)) using (Font bold = Theme.Font(Theme.BodySize + 0.5f, true)) using (Font small = Theme.Font(Theme.SmallSize)) {
+            using (Font caption = Theme.Font(Theme.SmallSize)) using (Font body = Theme.Font(Theme.BodySize + 0.5f)) using (Font bold = Theme.Font(Theme.BodySize + 0.5f, true)) {
                 Rectangle head = new Rectangle(0, 0, Width, HeaderHeight);
                 Rectangle refresh = RefreshBounds;
-                TextRenderer.DrawText(g, "Локация", caption, new Rectangle(pad, 0, Width - 2 * pad - pingWidth - transportWidth, head.Height), Theme.Faint, flags | TextFormatFlags.Left);
-                TextRenderer.DrawText(g, "Транспорт", caption, new Rectangle(Width - pad - pingWidth - transportWidth, 0, transportWidth, head.Height), Theme.Faint, flags | TextFormatFlags.Left);
+                TextRenderer.DrawText(g, "Локация", caption, new Rectangle(pad, 0, Width - 2 * pad - pingWidth, head.Height), Theme.Faint, flags | TextFormatFlags.Left);
                 TextRenderer.DrawText(g, "Пинг", caption, new Rectangle(Width - pad - pingWidth, 0, refresh.Left - (int)(4 * scale) - (Width - pad - pingWidth), head.Height), Theme.Faint, flags | TextFormatFlags.Right);
                 bool live = Enabled && pingEnabled;
                 if (hoverRefresh && live && !checking) using (GraphicsPath path = Shapes.Round(refresh, 6 * scale)) using (Brush fill = new SolidBrush(Theme.Raised)) g.FillPath(fill, path);
@@ -161,7 +161,7 @@ namespace Netlane {
                     Flags.DrawBadge(g, new Rectangle(box.X + pad, box.Y + (box.Height - flagHeight) / 2, flagWidth, flagHeight), server.Country, server.Name);
                     int textLeft = box.X + pad + flagWidth + (int)(12 * scale);
                     Color ink = !Enabled ? Theme.Faint : selected ? Theme.Ink : Theme.Muted;
-                    int nameWidth = Math.Max(0, Width - pad - pingWidth - transportWidth - textLeft - (int)(8 * scale));
+                    int nameWidth = Math.Max(0, Width - pad - pingWidth - textLeft - (int)(8 * scale));
                     RouteMark mark; routes.TryGetValue(server.Id, out mark);
                     if (mark == null) TextRenderer.DrawText(g, server.Name ?? server.Hostname, selected ? bold : body, new Rectangle(textLeft, box.Y, nameWidth, box.Height), selected ? (Enabled ? Theme.Ink : Theme.Faint) : ink, flags | TextFormatFlags.Left);
                     else {
@@ -171,10 +171,8 @@ namespace Netlane {
                         float d = 6 * scale, cy = box.Y + half + (half - 2 * scale) / 2f;
                         using (Brush dot = new SolidBrush(Enabled ? mark.Dot : Theme.Faint)) g.FillEllipse(dot, textLeft, cy - d / 2, d, d);
                         int captionLeft = textLeft + (int)(d + 5 * scale);
-                        // The caption may run under the transport column: the transport sits in the top line of such a row.
                         TextRenderer.DrawText(g, mark.Text, caption, new Rectangle(captionLeft, box.Y + half - (int)(1 * scale), Math.Max(0, Width - pad - pingWidth - captionLeft - (int)(8 * scale)), half), mark.State == RouteState.Down && Enabled ? Theme.Danger : Theme.Faint, flags | TextFormatFlags.Left);
                     }
-                    TextRenderer.DrawText(g, server.EffectiveProtocol == "http3" ? "HTTP/3" : "HTTP/2", small, new Rectangle(Width - pad - pingWidth - transportWidth, box.Y + (mark == null ? 0 : (int)(1 * scale)), transportWidth, mark == null ? box.Height : box.Height / 2), Theme.Faint, flags | TextFormatFlags.Left);
                     string ping; pings.TryGetValue(server.Id, out ping);
                     TextRenderer.DrawText(g, String.IsNullOrEmpty(ping) ? "—" : ping, body, new Rectangle(Width - pad - pingWidth, box.Y, pingWidth, box.Height), Enabled ? PingColor(ping, ink) : ink, flags | TextFormatFlags.Right);
                 }

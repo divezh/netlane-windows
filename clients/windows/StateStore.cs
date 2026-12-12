@@ -93,12 +93,17 @@ namespace Netlane {
             try {
                 using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(sealedBytes, 0, sealedBytes.Length); stream.Flush(true); }
                 // Another process may hold state.bin for a moment (an antivirus scan, a second copy of the
-                // app reading it): a sharing violation is retried for about a second before giving up.
+                // app reading it). ReplaceFile reports that as a sharing violation or as ERROR_ACCESS_DENIED
+                // (UnauthorizedAccessException), so both are retried for about two seconds before giving up.
                 for (int attempt = 1; ; attempt++) {
                     try { if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path); break; }
-                    catch (IOException) { if (attempt >= 10) throw; System.Threading.Thread.Sleep(100); }
+                    catch (IOException) { if (attempt >= 20) throw; System.Threading.Thread.Sleep(100); }
+                    catch (UnauthorizedAccessException) { if (attempt >= 20) throw; System.Threading.Thread.Sleep(100); }
                 }
-            } finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            } finally {
+                // A leftover temporary file is harmless; failing to remove it must not hide the real error.
+                try { if (File.Exists(temporary)) File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
     }
 }

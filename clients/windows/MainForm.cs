@@ -21,8 +21,8 @@ namespace Netlane {
         readonly DarkButton connectButton = (DarkButton)Button("Подключиться", true);
         // Account and feed line at the bottom of the navigation; a click refreshes the subscription.
         readonly SubscriptionRow subscriptionRow = new SubscriptionRow { Dock = DockStyle.Bottom, Height = 54, Margin = new Padding(0) };
-        readonly StatusBlock statusBlock = new StatusBlock { Dock = DockStyle.Fill, Margin = new Padding(0), AlignLeft = true };
-        readonly SpeedGraph speedGraph = new SpeedGraph { Dock = DockStyle.Top, Height = 204, Margin = new Padding(0) };
+        readonly StatusBlock statusBlock = new StatusBlock();
+        readonly SpeedGraph speedGraph = new SpeedGraph { Dock = DockStyle.Top, Height = 110, Margin = new Padding(0) };
         readonly LocationsTable table = new LocationsTable { Dock = DockStyle.Fill, Margin = new Padding(0) };
         readonly TryCard tryCard = new TryCard { Dock = DockStyle.Top, Height = 104, Margin = new Padding(0) };
         readonly LogPreview logPreview = new LogPreview { Dock = DockStyle.Top, Height = 96, Margin = new Padding(0) };
@@ -95,19 +95,19 @@ namespace Netlane {
             startedSettings = NetworkSettings(profile);
             attemptTransport = profile.Protocol == "http3" ? "HTTP/3" : "HTTP/2";
         }
+        internal static bool PlainSuccess(string attempt) { return attempt.IndexOf('→') < 0 && attempt.EndsWith(" · подключено", StringComparison.Ordinal); }
+        internal static string ShortAttempt(string attempt) { return attempt.Replace(" не подключился → ", " → "); }
         string AttemptPath {
             get { return previousTransport == null ? attemptTransport : previousTransport + " не подключился → " + attemptTransport; }
         }
-        readonly Label clock = ValueLabel(), speed = ValueLabel(), sent = ValueLabel(), received = ValueLabel();
-        readonly Label graphPeak = TextLabel("", Theme.CaptionSize, Theme.Faint);
+        readonly Label clock = ValueLabel(), duration = ValueLabel(), downloaded = ValueLabel(), uploaded = ValueLabel();
+        readonly Label sessionHeading = TextLabel("Последняя сессия", Theme.SmallSize, Theme.Muted);
+        readonly Label ipCaption;
         readonly Label errorDetail = TextLabel("", Theme.BodySize, Theme.Muted), emptyTitle = TextLabel("", 20f, Theme.Ink), emptySub = TextLabel("", Theme.BodySize, Theme.Muted), emptyHint = TextLabel("Один сервер по ссылке tt:// тоже подойдёт", Theme.CaptionSize, Theme.Faint);
         readonly DarkButton transportButton = (DarkButton)Button("Сменить транспорт…", false), emptyPrimary = (DarkButton)Button("Вставить ссылку", true), emptySecondary = (DarkButton)Button("Открыть файл TOML…", false);
         readonly DarkButton setButton = (DarkButton)Button("", false);
         // How sites see this computer (PublicIp), and the network block shown while disconnected.
-        readonly Label ipValue = ValueLabel(), idleHint = TextLabel("", Theme.SmallSize, Theme.Faint), lastSession = TextLabel("", Theme.SmallSize, Theme.Muted);
-        // Under the big button: «В сети 00:42:17 · ↓ 1,8 ГБ · ↑ 210 МБ», or the last session while disconnected.
-        readonly Label heroLine = TextLabel("", Theme.SmallSize, Theme.Muted);
-        Label sessionCaption;
+        readonly Label ipValue = ValueLabel();
         Control[] liveOnly, idleOnly;
         PublicIp publicIp;
         bool ipThroughVpn, ipChecking, ipFailed;
@@ -156,7 +156,9 @@ namespace Netlane {
         readonly ToolTip tips = new ToolTip { AutoPopDelay = 20000, InitialDelay = 300 };
         readonly string dataDirectory;
         readonly ClientState state;
-        readonly bool previewOnly;
+        readonly bool previewOnly, dashboardDemo;
+        int demoTick;
+        long demoDown, demoUp;
         bool busy, exiting, failed;
         DateTime connectedAt;
         readonly Timer timer = new Timer { Interval = 1000 };
@@ -246,8 +248,9 @@ namespace Netlane {
         internal MainForm(bool preview, string page = null, ConnectionView? previewState = null, string previewHost = null, IConnection connectionOverride = null) {
             EngineLog.Write("startup: form constructor begin");
             previewOnly = preview;
+            dashboardDemo = preview && page == "dashboard";
             connection = connectionOverride ?? new Connection();
-            Text = Program.ProductName; BackColor = Theme.Ground; ForeColor = Theme.Ink; Font = Theme.Font(Theme.BodySize);
+            Text = Program.ProductName + (dashboardDemo ? " · Предпросмотр" : ""); BackColor = Theme.Ground; ForeColor = Theme.Ink; Font = Theme.Font(Theme.BodySize);
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             // The default window is 920 × 560 (outer size) and never narrower than both columns need.
             MinimumSize = new Size(860, 520); Size = new Size(920, 560); StartPosition = FormStartPosition.CenterScreen;
@@ -270,38 +273,60 @@ namespace Netlane {
             nav[0].Selected = true;
 
             pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0) };
-            homePage = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Padding = new Padding(24, 16, 24, 8) };
+            homePage = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Padding = new Padding(20, 16, 18, 8) };
 
-            // Hero of the left column: the state large and centred, the one big action, the session line.
-            topRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 202, ColumnCount = 1, RowCount = 4, Margin = new Padding(0), BackColor = Theme.Ground };
+            // Keep the same action and table positions across connection states.
+            topRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 180, ColumnCount = 1, RowCount = 2, Margin = new Padding(0), BackColor = Theme.Ground };
             topRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 78, 72, 26, 26 }) topRow.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            statusBlock.TitleSize = 20f; statusBlock.AlignLeft = false; statusBlock.Dock = DockStyle.Fill; statusBlock.Margin = new Padding(0, 8, 0, 0);
-            connectButton.Dock = DockStyle.None; connectButton.Anchor = AnchorStyles.None; connectButton.Size = new Size(240, 44); connectButton.Margin = new Padding(0);
-            connectButton.Font = Theme.Font(Theme.BodySize + 1f, true); connectButton.ForeColor = Theme.Ink;
-            heroLine.Dock = DockStyle.Fill; heroLine.TextAlign = ContentAlignment.MiddleCenter; heroLine.Margin = new Padding(0);
-            topRow.Controls.Add(statusBlock, 0, 0); topRow.Controls.Add(connectButton, 0, 1); topRow.Controls.Add(heroLine, 0, 2);
+            topRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));
+            topRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+            statusBlock.TitleSize = 19f; statusBlock.Dock = DockStyle.Fill; statusBlock.Margin = new Padding(0, 14, 0, 0);
+            connectButton.Dock = DockStyle.None; connectButton.Anchor = AnchorStyles.None; connectButton.Size = new Size(238, 43);
+            connectButton.Margin = new Padding(0, 0, 0, 26);
+            connectButton.Font = Theme.Font(11.5f, true); connectButton.ForeColor = Theme.Ink;
+            topRow.Controls.Add(statusBlock, 0, 0); topRow.Controls.Add(connectButton, 0, 1);
 
             // Left column: the hero, then the locations (the selected one is the current server).
-            Panel locationsPane = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0) };
+            Panel locationsPane = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0, 0, 12, 0) };
             locationsPane.Controls.Add(table); locationsPane.Controls.Add(topRow);
 
-            // Right column: the session, then the route and protection of the next connection.
+            // Connection settings above the compact session panel.
             sessionPane = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0) };
             setButton.Margin = new Padding(0, 4, 0, 4); setButton.Dock = DockStyle.Fill; setButton.Chevron = ChevronDirection.Down; setButton.TextAlign = ContentAlignment.MiddleLeft; setButton.Glyph = ButtonGlyph.None;
             setButton.AccessibleName = "Набор правил";
-            // Connected: the session with the public IP; disconnected: «Сеть» — the IP and the last session.
-            sessionCaption = SectionCaption("Подключение");
-            Control ipRow = Lined(Pair("Ваш IP", ipValue, 36, 214)), graphGap = Spacer(14);
-            idleHint.Dock = DockStyle.Top; idleHint.Height = 40; idleHint.AutoEllipsis = false; idleHint.TextAlign = ContentAlignment.MiddleLeft;
+            TableLayoutPanel ipRow = Pair("Ваш IP", ipValue, 44, 218);
+            ipCaption = (Label)ipRow.GetControlFromPosition(0, 0);
             ipValue.Cursor = Cursors.Hand; ipValue.AccessibleName = "Ваш IP";
             ipValue.Click += delegate { if (!previewOnly) CheckIp(0); };
-            liveOnly = new[] { graphGap, (Control)speedGraph };
-            idleOnly = new[] { (Control)idleHint };
+            Control rulesRow = Pair("Набор правил", setButton, 44, RouteControlWidth);
+            setButton.Margin = transportSwitch.Margin = new Padding(0, 7, 0, 7);
+            Control transportRow = Pair("Транспорт", transportSwitch, 44, RouteControlWidth);
+            // Keep session and server headings level without repeating the navigation title.
+            int free = topRow.Height - ipRow.Height - rulesRow.Height - transportRow.Height;
+            sessionHeading.Dock = DockStyle.Top;
+            sessionHeading.Paint += delegate(object sender, PaintEventArgs e) {
+                using (Pen pen = new Pen(Theme.Line)) e.Graphics.DrawLine(pen, 0, sessionHeading.Height - 1, sessionHeading.Width, sessionHeading.Height - 1);
+            };
+            clock.ForeColor = Theme.Muted;
+            clock.Dock = DockStyle.Right;
+            clock.Width = 94;
+            clock.Paint += delegate(object sender, PaintEventArgs e) {
+                using (Pen line = new Pen(Theme.Line)) e.Graphics.DrawLine(line, 0, clock.Height - 1, clock.Width, clock.Height - 1);
+            };
+            clock.Margin = new Padding(0);
+            sessionHeading.Controls.Add(clock);
+            sessionHeading.Height = LocationsTable.HeaderDip;
+            liveOnly = new Control[] { speedGraph };
+            idleOnly = new Control[] { Pair("Длительность", duration, 36, 128),
+                Pair("Получено", downloaded, 36, 128), Pair("Отправлено", uploaded, 36, 128) };
             Control[] session = {
-                sessionCaption, Spacer(2),
-                ipRow, Pair("Набор правил", setButton, 40, RouteControlWidth), Lined(Pair("Транспорт", transportSwitch, 40, RouteControlWidth)),
-                idleHint, graphGap, speedGraph
+                Spacer(free / 2), ipRow, rulesRow, transportRow, Spacer(free - free / 2),
+                sessionHeading, speedGraph, idleOnly[0], idleOnly[1], idleOnly[2]
+            };
+            speedGraph.MouseEnter += delegate {
+                tips.SetToolTip(speedGraph, speedGraph.Download == null ? "Нет данных счётчика VPN" :
+                    "За сеанс  " + speedGraph.Download + "   " + speedGraph.Upload + "\nГрафик за 60 секунд" + PeakLine() +
+                    (speedGraph.Available ? "" : "\nСчётчик VPN сейчас не отвечает"));
             };
             for (int i = session.Length - 1; i >= 0; i--) sessionPane.Controls.Add(session[i]);
 
@@ -311,11 +336,15 @@ namespace Netlane {
             transportButton.Dock = DockStyle.Top; transportButton.Height = 34; transportButton.Margin = new Padding(0);
             Control[] trouble = { SectionCaption("Что случилось"), errorDetail, Spacer(6), tryCard, Spacer(8), logPreview, Spacer(8), transportButton };
             for (int i = trouble.Length - 1; i >= 0; i--) errorPane.Controls.Add(trouble[i]);
-            Panel rightPane = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0), Padding = new Padding(24, 0, 0, 0) };
+            rightPane = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Ground, Margin = new Padding(0), Padding = new Padding(17, 0, 0, 0) };
+            // The divider ends where the taller column's content ends, not at the bottom of the page.
+            rightPane.Paint += delegate(object sender, PaintEventArgs e) {
+                using (Pen pen = new Pen(Theme.LineStrong)) e.Graphics.DrawLine(pen, 0, 0, 0, DividerHeight);
+            };
             rightPane.Controls.Add(sessionPane); rightPane.Controls.Add(errorPane);
 
             normalView = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Ground, Margin = new Padding(0) };
-            normalView.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); normalView.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300));
+            normalView.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); normalView.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             normalView.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             normalView.Controls.Add(locationsPane, 0, 0); normalView.Controls.Add(rightPane, 1, 0);
             // Both columns sit in the middle of the page when it is taller than what they hold.
@@ -361,7 +390,10 @@ namespace Netlane {
             pageHost.Controls.Add(homePage);
             Shown += delegate { EngineLog.Write("startup: shown in " + startupClock.ElapsedMilliseconds + " ms"); if (!previewOnly && publicIp == null && !ipChecking) CheckIp(0); };
             Controls.Add(pageHost); Controls.Add(side);
-            connectButton.Click += async delegate { if (previewOnly) return; if (connection.Active) await Disconnect(); else await Connect(); };
+            connectButton.Click += async delegate {
+                if (dashboardDemo) ShowPreviewState(Live ? ConnectionView.Idle : ConnectionView.Connected);
+                else if (!previewOnly) { if (connection.Active) await Disconnect(); else await Connect(); }
+            };
             // The transport of a server is chosen in its row on «Серверы».
             transportButton.Click += delegate { OpenSettings("servers"); };
             emptyPrimary.Click += delegate { if (!previewOnly) PasteFromClipboard(); };
@@ -371,7 +403,10 @@ namespace Netlane {
             pingNoteTimer.Tick += delegate { RefreshPingNote(); }; pingNoteTimer.Start();
             dropZone.PickRequested += delegate { if (!previewOnly) PasteFromClipboard(); };
             logPreview.CopyRequested += delegate { CopyEngineLog(); };
-            table.Picked += delegate(string id) { if (!previewOnly) SwitchTo(id, null); };
+            table.Picked += delegate(string id) {
+                if (dashboardDemo) state.SelectServer(id);
+                else if (!previewOnly) SwitchTo(id, null);
+            };
             setButton.Click += delegate { OpenRoutingMenu(); };
             transportSwitch.SelectedIndexChanged += delegate { if (!refreshingControls) SetTransport(TransportChoices[transportSwitch.SelectedIndex]); };
             emptyPrimary.Glyph = ButtonGlyph.Clipboard;
@@ -417,6 +452,7 @@ namespace Netlane {
             stateLoadFailed = notice != null;
             if (notice != null) Error(notice);
             else ApplyView(Selected == null ? ConnectionView.NoProfile : ConnectionView.Idle, null, "");
+            if (dashboardDemo && !previewState.HasValue) previewState = ConnectionView.Connected;
             if (previewState.HasValue) ShowPreviewState(previewState.Value);
             // Screenshot of the route rows.
             if (preview && page == "routes" && view == ConnectionView.Connected) {
@@ -482,6 +518,16 @@ namespace Netlane {
             }
             RuleSet mine = demo.AddRuleSet("Мои правила", new Routing { Mode = "selective", Destinations = new List<string> { "mos.ru", "*.mos.ru" } });
             demo.SelectedRuleSetId = mine.Id;
+            if (page == "dashboard") {
+                main.Name = "Санкт-Петербург"; second.Name = "Москва";
+                main.Username = second.Username = "admin";
+                main.Country = second.Country = "RU";
+                main.Transport = second.Transport = "auto";
+                demo.SelectedRuleSetId = demo.AddRuleSet("Tutor", new Routing { Mode = "general" }).Id;
+                Subscription feed = demo.AddSubscription("https://demo.example.com/abcdefghijklmnopqrstuvwxyz/sub/demo");
+                feed.Name = "admin"; feed.AccountStatus = "active"; feed.UpdatedAt = DateTime.UtcNow.ToString("o");
+                main.SubscriptionId = second.SubscriptionId = feed.Id;
+            }
             if (page == "many-sets" || page == "routing-menu") foreach (string name in new[] { "Офис", "Стриминг", "Банки", "Игры" }) demo.AddRuleSet(name, new Routing());
             // A feed refreshed a couple of hours ago: the subscription line needs a demo state to be seen.
             if (page == "subscribed" || page == "ten-servers" || page == "account" || page == "account-servers") {
@@ -506,7 +552,7 @@ namespace Netlane {
         static Panel Spacer(int height) { return new Panel { Dock = DockStyle.Top, Height = height, BackColor = Theme.Ground, Margin = new Padding(0) }; }
         // Small caption with a hairline under it: the heading of a group of rows.
         static Label SectionCaption(string text) {
-            Label label = TextLabel(text, Theme.CaptionSize, Theme.Faint); label.Dock = DockStyle.Top; label.Height = 28;
+            Label label = TextLabel(text, Theme.BodySize, Theme.Ink); label.Font = Theme.Font(12f, true); label.Dock = DockStyle.Top; label.Height = 36;
             label.Paint += delegate(object sender, PaintEventArgs args) { using (Pen line = new Pen(Theme.Line)) args.Graphics.DrawLine(line, 0, label.Height - 1, label.Width, label.Height - 1); };
             return label;
         }
@@ -517,17 +563,23 @@ namespace Netlane {
             int shared = sessionPane.Controls.Cast<Control>().Where(c => !liveOnly.Contains(c) && !idleOnly.Contains(c)).Sum(c => c.Height);
             int rightNeed = Math.Max(shared + Math.Max(liveOnly.Sum(c => c.Height), idleOnly.Sum(c => c.Height)), errorPane.Controls.Cast<Control>().Sum(c => c.Height));
             int need = Math.Max(topRow.Height + table.ContentHeight, rightNeed);
-            int top = Math.Max(0, (normalView.Height - need) / 2);
+            int top = Math.Max(0, (normalView.Height - need) / 2 - homePage.Padding.Bottom);
             if (normalView.Padding.Top != top) normalView.Padding = new Padding(0, top, 0, 0);
+            rightPane.Invalidate();
         }
         internal int HomeTopForTests { get { return normalView.Padding.Top; } }
-        // A row of the «Подключение» list: a hairline under it, as in a settings list.
-        static Control Lined(TableLayoutPanel row) {
-            row.Paint += delegate(object sender, PaintEventArgs args) { using (Pen line = new Pen(Theme.Line)) args.Graphics.DrawLine(line, 0, row.Height - 1, row.Width, row.Height - 1); };
-            return row;
+        Panel rightPane;
+        internal int DividerHeight {
+            get {
+                int left = topRow.Height + Math.Min(table.Height, table.ContentHeight);
+                Panel pane = errorPane.Visible ? errorPane : sessionPane;
+                int right = pane.Controls.Cast<Control>().Where(c => c.Visible).Sum(c => c.Height);
+                return Math.Min(rightPane.Height, Math.Max(left, right));
+            }
         }
+        internal int DividerBottomForTests { get { return rightPane.PointToScreen(new Point(0, DividerHeight)).Y; } }
         // «Набор правил» and «Транспорт» share one size, so their edges line up.
-        const int RouteControlWidth = 172;
+        const int RouteControlWidth = 180;
 
         static TableLayoutPanel Pair(string caption, Control value, int height, int valueWidth) {
             TableLayoutPanel row = new TableLayoutPanel { Dock = DockStyle.Top, Height = height, ColumnCount = 2, RowCount = 1, Margin = new Padding(0), BackColor = Theme.Ground };
@@ -592,6 +644,8 @@ namespace Netlane {
             sessionPane.Visible = !error;
             errorPane.Visible = error;
             bool live = Live;
+            sessionHeading.Text = live ? "Текущая сессия" : "Последняя сессия";
+            clock.Visible = live;
             foreach (Control c in liveOnly) c.Visible = live;
             foreach (Control c in idleOnly) c.Visible = !live;
             RefreshNetwork();
@@ -617,21 +671,18 @@ namespace Netlane {
             else if (publicIp == null) { ipValue.Text = ipFailed ? "не удалось проверить" : Blank; ipValue.ForeColor = Theme.Faint; tip = ipFailed ? "Щёлкните, чтобы проверить ещё раз." : ""; }
             else { ipValue.Text = publicIp.Text; ipValue.ForeColor = Theme.Ink; tip = (ipThroughVpn ? "Так вас видят сайты: адрес VPN-сервера." : "Так вас видят сайты: VPN выключен.") + "\nПроверено через cloudflare.com. Щёлкните, чтобы проверить ещё раз."; }
             tips.SetToolTip(ipValue, tip);
-            idleHint.Text = Selected == null ? "" : state.HidePublicIp ? "VPN выключен: трафик идёт напрямую." : "VPN выключен: сайты видят ваш обычный IP.";
-            if (!Live && view != ConnectionView.Connecting) heroLine.Text = state.LastSessionEnd == null ? "" : "Последняя сессия: " + HumanDuration(state.LastSessionSeconds);
-            else if (view != ConnectionView.Connected) heroLine.Text = "";
-            if (state.LastSessionEnd == null) { lastSession.Text = ""; tips.SetToolTip(lastSession, ""); }
-            else {
-                lastSession.Text = "Последняя сессия: " + HumanDuration(state.LastSessionSeconds) + (state.LastSessionDown > 0 || state.LastSessionUp > 0 ? "\n↓ " + SessionStats.FormatBytes(state.LastSessionDown) + " · ↑ " + SessionStats.FormatBytes(state.LastSessionUp) : "");
-                DateTime end; string when = DateTime.TryParse(state.LastSessionEnd, null, System.Globalization.DateTimeStyles.RoundtripKind, out end) ? end.ToLocalTime().ToString("d MMMM, HH:mm", new System.Globalization.CultureInfo("ru-RU")) : "";
-                tips.SetToolTip(lastSession, (state.LastSessionServer ?? "") + (when.Length > 0 ? ", закончилась " + when : ""));
-            }
-            tips.SetToolTip(heroLine, Live || state.LastSessionEnd == null ? "" : lastSession.Text.Replace("\n", " · ") + "\n" + tips.GetToolTip(lastSession));
-        }
-        internal static string HumanDuration(long seconds) {
-            if (seconds < 60) return "меньше минуты";
-            long minutes = seconds / 60;
-            return minutes < 60 ? minutes + " мин" : (minutes / 60) + " ч " + (minutes % 60) + " мин";
+            ipValue.AccessibleName = ipCaption.Text = ExpectedThroughVpn && ipThroughVpn && publicIp != null && !state.HidePublicIp && !ipChecking ? "IP VPN" : "Ваш IP";
+            if (!Live) {
+                bool previous = state.LastSessionEnd != null;
+                bool known = previous && (state.LastSessionDown > 0 || state.LastSessionUp > 0);
+                duration.Text = previous ? SessionStats.FormatDuration(TimeSpan.FromSeconds(Math.Min(TimeSpan.MaxValue.TotalSeconds - 1, Math.Max(0, state.LastSessionSeconds)))) : Blank;
+                downloaded.Text = known ? SessionStats.FormatBytes(state.LastSessionDown) : Blank;
+                uploaded.Text = known ? SessionStats.FormatBytes(state.LastSessionUp) : Blank;
+                DateTime end;
+                string when = DateTime.TryParse(state.LastSessionEnd, null, System.Globalization.DateTimeStyles.RoundtripKind, out end)
+                    ? end.ToLocalTime().ToString("d MMMM, HH:mm", new System.Globalization.CultureInfo("ru-RU")) : "";
+                tips.SetToolTip(sessionHeading, previous ? (state.LastSessionServer ?? "") + "  " + when : "Завершённых сессий пока нет");
+            } else tips.SetToolTip(sessionHeading, "");
         }
         // Asks Cloudflare which address and country this computer has now; a newer check cancels an older one.
         async void CheckIp(int delayMs) {
@@ -806,7 +857,10 @@ namespace Netlane {
             foreach (RuleSet set in state.AvailableRuleSets) {
                 string id = set.Id;
                 ToolStripMenuItem item = new ToolStripMenuItem(set.DisplayName) { Checked = id == state.SelectedRuleSet.Id };
-                item.Click += delegate { if (!previewOnly) SwitchTo(null, id); };
+                item.Click += delegate {
+                    if (dashboardDemo) { state.SelectRuleSet(id); ShowPreviewState(view); }
+                    else if (!previewOnly) SwitchTo(null, id);
+                };
                 menu.Items.Add(item);
             }
             menu.Items.Add(new ToolStripSeparator());
@@ -825,7 +879,23 @@ namespace Netlane {
         void SaveState() {
             if (previewOnly) return;
             SyncAutostart();
-            try { StateStore.Save(dataDirectory, state); } catch (Exception error) { EngineLog.Write("state save failed: " + error.GetType().Name + ": " + error.Message); Error("Не удалось сохранить настройки: " + error.Message); }
+            try {
+                StateStore.Save(dataDirectory, state);
+                if (saveNote != null && stateNote == saveNote) Note("");
+                saveNote = null;
+            } catch (Exception error) {
+                EngineLog.Write("state save failed: " + error.GetType().Name + " 0x" + error.HResult.ToString("X8") + ": " + error.Message);
+                // Not a connection failure: the tunnel keeps running, only the settings are not on disk yet.
+                saveNote = "Настройки не сохранены: " + SaveFailureReason(error);
+                Note(saveNote);
+                if (trayMenu != null) trayMenu.Notify(Program.ProductName, saveNote + ". Подробности в журнале.");
+            }
+        }
+        string saveNote;
+        internal static string SaveFailureReason(Exception error) {
+            if (error is UnauthorizedAccessException) return "Windows запретил запись (антивирус или «Контролируемый доступ к папкам»)";
+            if (error is IOException) return "файл занят другой программой";
+            return error.Message;
         }
 
         // «Проверить пинг»: every server in parallel; the table and the «Серверы» page show the results.
@@ -1054,40 +1124,26 @@ namespace Netlane {
         void UpdateSession() {
             long down = 0, up = 0; bool hasTraffic = false; double downRate = 0, upRate = 0, rateDown, rateUp;
             try {
-                if (traffic != null && traffic.TryGetRate(DateTime.UtcNow, out rateDown, out rateUp)) { downRate = rateDown; upRate = rateUp; hasTraffic = traffic.TryGet(out down, out up); }
+                if (traffic != null && traffic.TryGetRate(DateTime.UtcNow, out rateDown, out rateUp)) { downRate = rateDown; upRate = rateUp; traffic.SampledTotals(out down, out up); hasTraffic = true; }
             } catch (Exception error) { EngineLog.Write("traffic counters: " + error.Message); traffic = null; }
             clock.Text = SessionStats.FormatDuration(DateTime.UtcNow - connectedAt);
-            sent.Text = hasTraffic ? "↑ " + SessionStats.FormatBytes(up) : Blank; received.Text = hasTraffic ? "↓ " + SessionStats.FormatBytes(down) : Blank;
-            speed.Text = hasTraffic ? SessionStats.SpeedLine(downRate, upRate) : Blank;
             if (hasTraffic) speedGraph.Push(downRate, upRate);
-            heroLine.Text = "В сети " + clock.Text;
-            speedGraph.Totals = hasTraffic ? "За сеанс ↓ " + SessionStats.FormatBytes(down) + " · ↑ " + SessionStats.FormatBytes(up) : "";
-            graphPeak.Text = PeakLine();
-            tips.SetToolTip(speedGraph, "Последние 60 секунд" + (graphPeak.Text.Length > 0 ? " · " + graphPeak.Text : ""));
-            tips.SetToolTip(speed, hasTraffic ? "" : "Скорость недоступна: нет данных счётчика VPN.");
+            speedGraph.SetTraffic(hasTraffic, down, up);
         }
-        string PeakLine() { return speedGraph.Peak > 0 || speedGraph.UpPeak > 0 ? "пик ↓ " + SessionStats.FormatRate(speedGraph.Peak) + " · ↑ " + SessionStats.FormatRate(speedGraph.UpPeak) : ""; }
+        string PeakLine() { return speedGraph.Peak > 0 || speedGraph.UpPeak > 0 ? " · пик сеанса ↓ " + SpeedGraph.Rate(speedGraph.Peak) + " · ↑ " + SpeedGraph.Rate(speedGraph.UpPeak) : ""; }
         // What a session row shows while there is nothing to show.
         const string Blank = "—";
         // Once a second: the reconnect countdown, or the session line while connected (only then).
         internal void OnTimerTick() {
+            if (dashboardDemo && view == ConnectionView.Connected) {
+                PushDemoSample(++demoTick);
+                clock.Text = SessionStats.FormatDuration(DateTime.UtcNow - connectedAt);
+                speedGraph.SetTraffic(true, demoDown, demoUp);
+                return;
+            }
             if (retrySeconds > 0) { retrySeconds--; Note("Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); }
             else if (view == ConnectionView.Connected && connectedAt != DateTime.MinValue && !failed) { if (!String.IsNullOrEmpty(tunnelWarning)) Note(tunnelWarning); UpdateSession(); }
         }
-        internal static string StatusLineFor(ConnectionView view, bool http3, int attempt = 0) {
-            switch (view) {
-                case ConnectionView.NoProfile: return "Профиль не добавлен";
-                case ConnectionView.Connecting: return "Подключение…";
-                case ConnectionView.Disconnecting: return "Отключение…";
-                case ConnectionView.Connected: return http3 ? "Защищено · HTTP/3" : "Защищено · HTTP/2";
-                case ConnectionView.Reconnecting: return attempt > 0 ? "Переподключение: попытка " + attempt : "Переподключение";
-                case ConnectionView.KillSwitch: return "Интернет заблокирован";
-                case ConnectionView.Error: return "Требуется внимание";
-                default: return "Не подключено";
-            }
-        }
-        // Connected with a selective set: only its sites and programs are protected, so not «Защищено».
-        internal const string SelectiveTitle = "Подключено";
         internal static string SelectiveHint(RuleSet set) {
             List<string> parts = new List<string>();
             if (set.Routing.Destinations.Count > 0) parts.Add(SessionStats.Count(set.Routing.Destinations.Count, "адрес", "адреса", "адресов"));
@@ -1100,7 +1156,7 @@ namespace Netlane {
                 case ConnectionView.NoProfile: return "Добавьте сервер";
                 case ConnectionView.Connecting: return "Подключение…";
                 case ConnectionView.Disconnecting: return "Отключение…";
-                case ConnectionView.Connected: return "Защищено";
+                case ConnectionView.Connected: return "Подключено";
                 case ConnectionView.Reconnecting: return "Переподключение…";
                 case ConnectionView.KillSwitch: return "Интернет заблокирован";
                 case ConnectionView.Error: return "Не удалось подключиться";
@@ -1112,18 +1168,23 @@ namespace Netlane {
             StateStyle style = Theme.ForState(view);
             bool idle = view == ConnectionView.Idle || view == ConnectionView.NoProfile;
             bool selective = Selective;
-            statusBlock.Title = stateTitle ?? (selective ? SelectiveTitle : TitleFor(view));
+            statusBlock.Title = stateTitle ?? TitleFor(view);
             statusBlock.TitleColor = idle || view == ConnectionView.Connected ? Theme.Ink : style.Dot;
-            statusBlock.DotColor = style.Dot; statusBlock.DotHalo = style.DotHalo;
+            statusBlock.DotColor = style.Dot; statusBlock.DotHalo = style.DotHalo && view != ConnectionView.Connected;
             Server server = Selected;
-            string transport = server == null ? "" : (server.EffectiveProtocol == "http3" ? "HTTP/3" : "HTTP/2") + (server.AutoTransport ? " · авто" : "");
-            string ping; pings.TryGetValue(server == null ? "" : server.Id, out ping);
+            string transport = server == null ? "" : (server.EffectiveProtocol == "http3" ? "HTTP/3" : "HTTP/2");
             string place = server == null ? "" : server.Name + " · " + transport;
-            string subtitle;
+            string subtitle, attemptTip = "";
             string last;
-            if (view == ConnectionView.Idle && server != null && lastAttempt.TryGetValue(server.Id, out last))
-                subtitle = server.Name + " · Последняя попытка: " + last;
-            else if (view == ConnectionView.Connected && server != null && previousTransport != null) subtitle = server.Name + " · " + AttemptPath + " подключён";
+            string tail = selective && String.IsNullOrEmpty(stateNote) ? " · выборочно" : "";
+            // The last attempt is news only after a fallback or a failure; a plain success is the last session on the right.
+            // The line stays short enough for a narrow column, the full wording goes to the tooltip.
+            if (view == ConnectionView.Idle && server != null && lastAttempt.TryGetValue(server.Id, out last) && !PlainSuccess(last)) {
+                subtitle = server.Name + " · " + ShortAttempt(last); attemptTip = "Последняя попытка: " + last;
+            }
+            else if (view == ConnectionView.Connected && server != null && previousTransport != null) {
+                subtitle = server.Name + " · " + previousTransport + " → " + attemptTransport + tail; attemptTip = AttemptPath + " подключён";
+            }
             else if (view == ConnectionView.Error) subtitle = server == null ? "Проверьте доступ и настройки" : place;
             else if (!String.IsNullOrEmpty(stateNote)) subtitle = stateNote;
             else if (view == ConnectionView.NoProfile) {
@@ -1136,9 +1197,11 @@ namespace Netlane {
             else if (view == ConnectionView.Connecting) subtitle = "Ожидаем подтверждения от сервера";
             else if (view == ConnectionView.Disconnecting) subtitle = "Завершаем соединение";
             else if (server == null) subtitle = "";
-            else subtitle = place + (String.IsNullOrEmpty(ping) ? "" : " · " + ping) + (selective && String.IsNullOrEmpty(stateNote) ? " · выборочно" : "");
+            // No ping here: the selected row of the table right below shows it, and the line must fit a narrow column.
+            else subtitle = place + tail;
             statusBlock.Subtitle = subtitle;
-            tips.SetToolTip(statusBlock, selective ? SelectiveHint(state.SelectedRuleSet) : "");
+            string selectiveTip = selective ? SelectiveHint(state.SelectedRuleSet) : "";
+            tips.SetToolTip(statusBlock, attemptTip.Length > 0 && selectiveTip.Length > 0 ? attemptTip + "\n" + selectiveTip : attemptTip + selectiveTip);
             // A connected tunnel that does not own the default route must not look green: this is
             // exactly the "connected but no internet" case the user needs to see.
             if (view == ConnectionView.Connected && !String.IsNullOrEmpty(tunnelWarning)) {
@@ -1163,9 +1226,8 @@ namespace Netlane {
             connectButton.Kind = stops ? ButtonKind.Stop : ButtonKind.Primary;
             connectButton.Invalidate();
             if (next != ConnectionView.Connected) {
-                clock.Text = sent.Text = received.Text = speed.Text = Blank; graphPeak.Text = "";
+                clock.Text = Blank;
                 speedGraph.Reset();
-                tips.SetToolTip(speed, "");
             }
             RefreshState();
             RefreshFooter();
@@ -1179,16 +1241,31 @@ namespace Netlane {
             publicIp = vpn ? new PublicIp { Address = "185.12.40.7", Country = "RU" } : new PublicIp { Address = "37.45.110.21", Country = "BY" };
             ipThroughVpn = vpn;
             state.LastSessionEnd = DateTime.UtcNow.AddHours(-3).ToString("o"); state.LastSessionSeconds = 4325; state.LastSessionDown = 1932735283; state.LastSessionUp = 220200960; state.LastSessionServer = "Амстердам";
+            if (dashboardDemo) {
+                timer.Stop();
+                if (state.Servers.Count >= 2) {
+                    pings[state.Servers[0].Id] = "16 мс";
+                    pings[state.Servers[1].Id] = "14 мс";
+                }
+                publicIp.Address = vpn ? "203.0.113.24" : "192.0.2.18";
+                if (demoDown > 0) {
+                    state.LastSessionDown = demoDown; state.LastSessionUp = demoUp;
+                    state.LastSessionSeconds = 2537 + demoTick;
+                }
+                state.LastSessionServer = Selected == null ? "" : Selected.Name;
+            }
             switch (preview) {
                 case ConnectionView.NoProfile: state.Servers.Clear(); state.SelectedServerId = null; RefreshState(); ApplyView(preview, null, ""); break;
                 case ConnectionView.Connecting: ApplyView(preview, null, "Ожидаем подтверждения от VPN-сервера…"); break;
                 case ConnectionView.Connected:
                     ApplyView(preview, null, "");
-                    clock.Text = "00:42:17"; sent.Text = "↑ " + SessionStats.FormatBytes(220200960); received.Text = "↓ " + SessionStats.FormatBytes(1932735283);
-                    speed.Text = SessionStats.SpeedLine(2.4 * 1024 * 1024, 210 * 1024);
-                    heroLine.Text = "В сети " + clock.Text; speedGraph.Totals = "За сеанс " + received.Text + " · " + sent.Text;
-                    SeedGraph(); graphPeak.Text = PeakLine(); lastPingCheck = DateTime.UtcNow.AddMinutes(-2); RefreshPingNote();
-                    pingText = "53 мс"; if (Selected != null) pings[Selected.Id] = pingText; RefreshPings(); break;
+                    clock.Text = "00:42:17";
+                    SeedGraph();
+                    demoDown = 1932735283; demoUp = dashboardDemo ? 146L << 20 : 220200960;
+                    speedGraph.SetTraffic(true, demoDown, demoUp);
+                    if (dashboardDemo && !Program.Rendering) timer.Start();
+                    lastPingCheck = DateTime.UtcNow.AddMinutes(-2); RefreshPingNote();
+                    RefreshDemoPings(); break;
                 case ConnectionView.Reconnecting: ApplyView(preview, null, "Переподключение: попытка 2 через 5 с"); break;
                 case ConnectionView.KillSwitch: ApplyView(preview, null, "Нажмите «Отключиться», чтобы снять блокировку интернета."); break;
                 case ConnectionView.Disconnecting: ApplyView(preview, null, "Движок завершает соединение."); break;
@@ -1197,13 +1274,28 @@ namespace Netlane {
                     errorDetail.Text = "Соединение не установлено. Проверьте доступ, срок, квоту и выбранный транспорт.";
                     logPreview.Lines = new[] { "14:02:11 dial tcp 203.0.113.7:443: timeout", "14:02:14 retry 2/5 after 3 s", "14:02:17 dial tcp: connect timeout" };
                     break;
-                default: pingText = "53 мс"; if (Selected != null) pings[Selected.Id] = pingText; RefreshPings(); ApplyView(preview, null, ""); break;
+                default: RefreshDemoPings(); ApplyView(preview, null, ""); break;
             }
         }
+        void RefreshDemoPings() {
+            if (Selected == null) return;
+            if (!dashboardDemo) pings[Selected.Id] = "53 мс";
+            pings.TryGetValue(Selected.Id, out pingText);
+            RefreshPings();
+        }
+        // Deterministic sample traffic, used only by --render and --preview.
         void SeedGraph() {
             speedGraph.Reset();
-            double[] demo = { 1.1, 1.4, 1.2, 1.6, 1.3, 1.8, 1.5, 2.0, 1.7, 2.2, 1.9, 2.4, 2.1, 2.6, 2.3, 2.8, 2.5, 3.0, 2.7, 3.2, 2.9, 3.4, 3.1, 3.6, 3.3, 3.8, 3.5, 4.0, 3.7, 4.2, 3.9, 4.4, 4.1, 4.6, 4.3, 4.8, 4.5, 5.0, 4.7, 5.2, 4.9, 5.4, 5.1, 5.6, 5.3, 5.8, 5.5, 6.0, 5.7, 6.2, 5.9, 6.4, 6.1, 6.6, 6.3, 6.8, 6.5, 7.0, 6.7, 2.4 };
-            for (int i = 0; i < demo.Length; i++) speedGraph.Push(demo[i] * 1024 * 1024 * (0.55 + 0.45 * Math.Abs(Math.Sin(i * 1.7))), (90 + 70 * Math.Abs(Math.Cos(i * 1.3)) + (i % 11 == 4 ? 260 : 0)) * 1024);
+            demoTick = 0;
+            for (int i = -59; i <= 0; i++) PushDemoSample(i);
+        }
+        void PushDemoSample(int i) {
+            double burst = Math.Pow(Math.Max(0, Math.Cos((i + 2) * 0.27)), 4) * (1 + 0.29 * Math.Sin(i * 0.19));
+            double rx = (15 + 36 * burst + 4 * Math.Sin(i * 2.3) + 3 * Math.Cos(i * 1.6)) * 125000;
+            double tx = (4 + 3 * burst + 0.8 * Math.Sin(i * 1.5)) * 125000;
+            if (i == 0) { rx = 4800000; tx = 650000; }
+            speedGraph.Push(rx, tx);
+            if (i > 0) { demoDown += (long)rx; demoUp += (long)tx; }
         }
         void ControlsEnabled() {
             applySettings.Visible = settingsPending && view == ConnectionView.Connected;
@@ -1332,7 +1424,7 @@ namespace Netlane {
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke((Action)delegate {
                 if (IsDisposed) return;
-                if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { if (autoAttempt == "http3") Selected.AutoFallbackAt = null; Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = new TrafficMeter(new AdapterTraffic()); traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
+                if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { if (autoAttempt == "http3") Selected.AutoFallbackAt = null; Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = sessionProxyPort == 0 ? new TrafficMeter(new AdapterTraffic()) : null; if (traffic != null) traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
                 else if (engineState.StartsWith("RECONNECTING")) { reconnectAttempts++; if (reconnectAttempts == 1) trayMenu.Notify(Program.ProductName, "Соединение потеряно, переподключаюсь"); int pause = 5; Int32.TryParse(engineState.IndexOf(':') >= 0 ? engineState.Substring(engineState.IndexOf(':') + 1) : "", out pause); retrySeconds = pause > 0 ? pause : 5; ApplyView(ConnectionView.Reconnecting, null, "Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); timer.Start(); tray.Text = Program.ProductName + " · Переподключение"; }
                 else if (engineState.StartsWith("ROUTE_ERROR:")) { int index; if (Int32.TryParse(engineState.Substring(12), out index)) RouteDown(index); }
                 else if (engineState.StartsWith("ROUTE_CONNECTED:")) { int index; if (Int32.TryParse(engineState.Substring(16), out index)) RouteUp(index); }
@@ -1354,7 +1446,7 @@ namespace Netlane {
         void RememberSession() {
             if (connectedAt == DateTime.MinValue) return;
             long down = 0, up = 0;
-            try { if (traffic != null) traffic.TryGet(out down, out up); } catch (Exception) { }
+            if (traffic != null && !traffic.TryGet(out down, out up)) traffic.SampledTotals(out down, out up);
             state.LastSessionEnd = DateTime.UtcNow.ToString("o");
             state.LastSessionSeconds = (long)Math.Max(0, (DateTime.UtcNow - connectedAt).TotalSeconds);
             state.LastSessionDown = down; state.LastSessionUp = up;

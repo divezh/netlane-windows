@@ -27,9 +27,15 @@ namespace Netlane {
         protected override void OnPaint(PaintEventArgs args) {
             Graphics g = args.Graphics;
             g.Clear(Parent == null ? Theme.Ground : Parent.BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Font bold = Theme.Font(TitleSize, true)) using (Font small = Theme.Font(TitleSize > 15f ? Theme.BodySize : Theme.SmallSize)) {
+            float titlePoints = TitleSize;
+            using (Font measure = Theme.Font(TitleSize, true)) {
+                int pixels = TextRenderer.MeasureText(g, title, measure, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                int available = Math.Max(1, Width - (int)Theme.Px(g, 30));
+                if (pixels > available) titlePoints = Math.Max(11f, TitleSize * available / pixels);
+            }
+            using (Font bold = Theme.Font(titlePoints, true)) using (Font small = Theme.Font(TitleSize > 15f ? Theme.BodySize : Theme.SmallSize)) {
                 Size titleSize = TextRenderer.MeasureText(g, title, bold, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-                int dot = (int)Theme.Px(g, 9), gap = (int)Theme.Px(g, 10);
+                int dot = (int)Theme.Px(g, 11), gap = (int)Theme.Px(g, 10);
                 int total = dot + gap + titleSize.Width;
                 int left = AlignLeft ? (int)Theme.Px(g, 7) : Math.Max(0, (Width - total) / 2), top = (int)Theme.Px(g, 3);
                 float cy = top + bold.Height / 2f;
@@ -37,11 +43,11 @@ namespace Netlane {
                     g.FillEllipse(ring, left + dot / 2f - dot * 1.15f, cy - dot * 1.15f, dot * 2.3f, dot * 2.3f);
                 using (Brush fill = new SolidBrush(dotColor)) g.FillEllipse(fill, left, cy - dot / 2f, dot, dot);
                 TextRenderer.DrawText(g, title, bold, new Rectangle(left + dot + gap, top, Math.Max(0, Width - left - dot - gap), bold.Height), ink,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
                 if (subtitle.Length > 0) {
                     int subTop = top + bold.Height + (int)Theme.Px(g, TitleSize > 15f ? 6 : 1);
-                    TextRenderer.DrawText(g, subtitle, small, new Rectangle(AlignLeft ? left : 0, subTop, Width - (AlignLeft ? left : 0), small.Height), AlignLeft ? Theme.Muted : Theme.Faint,
-                        (AlignLeft ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter) | TextFormatFlags.Top | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                    TextRenderer.DrawText(g, subtitle, small, new Rectangle(AlignLeft ? left : 0, subTop, Width - (AlignLeft ? left : 0), Math.Max(small.Height, Height - subTop)), Theme.Muted,
+                        (AlignLeft ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter) | TextFormatFlags.Top | (Height - subTop >= 2 * small.Height ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine) | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
                 }
             }
         }
@@ -75,9 +81,8 @@ namespace Netlane {
         }
     }
 
-    // Last 60 seconds of download speed: the answer to "is the tunnel alive?" without opening graphs.
-    // Two lanes over the last minute: receiving on top, sending below, each with its own label,
-    // current rate and scale, so a small upload is not flattened by a large download.
+    // Sixty samples, newest on the right, on one shared square-root scale: the lines still compare,
+    // and an upload ten times smaller than the download stays visible instead of lying on the floor.
     internal sealed class SpeedGraph : ThemedControl {
         const int Window = 60;
         readonly double[] down = new double[Window], up = new double[Window];
@@ -95,56 +100,80 @@ namespace Netlane {
             if (send > upPeak) upPeak = send;
             Invalidate();
         }
-        internal void Reset() { count = 0; head = 0; peak = upPeak = 0; Invalidate(); }
+        internal void Reset() { count = 0; head = 0; peak = upPeak = 0; SetTraffic(false, 0, 0); }
         double At(double[] lane, int index) { return lane[(head - count + index + Window * 2) % Window]; }
         internal double Last(bool send) { return count == 0 ? 0 : At(send ? up : down, count - 1); }
 
-        string totals = "";
-        // «За сеанс ↓ 627,8 КБ · ↑ 315,3 КБ» under the plot.
-        internal string Totals { get { return totals; } set { value = value ?? ""; if (totals == value) return; totals = value; Invalidate(); } }
-        // One plot for both directions: the current rates on top, the session totals under it.
+        // Session totals for the tooltip. A missed reading keeps the plot and the last totals:
+        // only a graph that never had data says «Нет данных о трафике».
+        internal string Download { get; private set; }
+        internal string Upload { get; private set; }
+        internal bool Available { get; private set; }
+        internal void SetTraffic(bool available, long received, long sent) {
+            Available = available;
+            if (available) { Download = "↓ " + SessionStats.FormatBytes(received); Upload = "↑ " + SessionStats.FormatBytes(sent); }
+            else if (count == 0) Download = Upload = null;
+            Invalidate();
+        }
+        // Decimal bits, as providers count: «38,4 Мбит/с»; under one megabit «640 Кбит/с», so an idle tunnel is not «0,0».
+        internal static string Rate(double bytes) {
+            double kilobits = Math.Max(0, bytes) * 8 / 1000d;
+            if (Math.Round(kilobits) < 1000) return Math.Round(kilobits).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " Кбит/с";
+            return (kilobits / 1000d).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture).Replace('.', ',') + " Мбит/с";
+        }
+        const TextFormatFlags Flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
         protected override void OnPaint(PaintEventArgs args) {
             Graphics g = Prepare(args);
-            float s = g.DpiX / 96f, label = 18 * s, foot = totals.Length > 0 ? 20 * s : 0;
-            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
-            using (Font font = Theme.Font(Theme.SmallSize)) {
-                Rectangle head = new Rectangle(0, 0, Width, (int)label);
-                TextRenderer.DrawText(g, "Скорость", font, head, Theme.Muted, flags | TextFormatFlags.Left);
-                string upText = count == 0 ? "" : "↑ " + SessionStats.FormatRate(At(up, count - 1));
-                string downText = count == 0 ? "—" : "↓ " + SessionStats.FormatRate(At(down, count - 1));
-                int upWidth = upText.Length == 0 ? 0 : TextRenderer.MeasureText(g, upText, font, Size.Empty, flags).Width;
-                if (upText.Length > 0) TextRenderer.DrawText(g, upText, font, head, Theme.Upload, flags | TextFormatFlags.Right);
-                TextRenderer.DrawText(g, downText, font, new Rectangle(0, 0, Width - upWidth - (upWidth > 0 ? (int)(12 * s) : 0), head.Height), count == 0 ? Theme.Faint : Theme.Accent, flags | TextFormatFlags.Right);
-                if (foot > 0) TextRenderer.DrawText(g, totals, font, new Rectangle(0, (int)(Height - foot), Width, (int)foot), Theme.Faint, flags | TextFormatFlags.Left);
+            float s = g.DpiX / 96f;
+            int header = (int)(42 * s), foot = Height - (int)(3 * s);
+            if (Width < 100 * s || foot < header + 18 * s) return;
+            if (Download == null) {
+                TextRenderer.DrawText(g, "Нет данных о трафике", Font, ClientRectangle, Theme.Faint, Flags | TextFormatFlags.HorizontalCenter);
+                return;
             }
-            RectangleF plot = new RectangleF(0, label + 4 * s, Width, Height - label - 4 * s - foot - (foot > 0 ? 4 * s : 0));
-            float bottom = plot.Bottom - 1;
-            using (Pen baseLine = new Pen(Theme.Line)) g.DrawLine(baseLine, plot.X, bottom, plot.Right, bottom);
+            using (Font font = Theme.Font(Width < 300 * s ? Theme.SmallSize : Theme.BodySize)) {
+                int inset = (int)Math.Round(5 * s);
+                Rectangle line = new Rectangle(inset, 0, Width - 2 * inset, header);
+                TextRenderer.DrawText(g, Available ? "↓ " + Rate(Last(false)) : "↓ —", font, line, Available ? Theme.Accent : Theme.Faint, Flags);
+                TextRenderer.DrawText(g, Available ? "↑ " + Rate(Last(true)) : "↑ —", font, line, Available ? Theme.Upload : Theme.Faint, Flags | TextFormatFlags.Right);
+            }
+            RectangleF plot = new RectangleF(0, header, Width, foot - header);
+            // The baseline grounds the plot: without it a faded fill seems to hang in the air.
+            using (Pen baseLine = new Pen(Theme.Line)) g.DrawLine(baseLine, plot.X, plot.Bottom - 1, plot.Right, plot.Bottom - 1);
             if (count < 2) return;
             // A shared scale, so the two lines compare; a floor keeps an idle line from filling the plot.
             double max = 16 * 1024;
             for (int i = 0; i < count; i++) max = Math.Max(max, Math.Max(At(down, i), At(up, i)) * 1.15);
-            DrawLine(g, plot, up, max, Theme.Upload, s);
             DrawLine(g, plot, down, max, Theme.Accent, s);
+            DrawLine(g, plot, up, max, Theme.Upload, s);
+            // The top of the scale, so a few kilobits of pings do not read as real traffic. It sits over the
+            // lines on a patch of the background, as an axis label does, so a line never strikes it through.
+            using (Font small = Theme.Font(Theme.CaptionSize)) {
+                string top = Rate(max);
+                // No ellipsis and a little slack: measured and drawn widths may differ by a pixel or two.
+                const TextFormatFlags labelFlags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+                Size size = TextRenderer.MeasureText(g, top, small, Size.Empty, labelFlags);
+                Rectangle label = new Rectangle((int)Math.Round(5 * s), (int)plot.Y + (int)Math.Round(2 * s), size.Width + (int)Math.Round(6 * s), size.Height);
+                Color ground = Parent == null ? Theme.Ground : Parent.BackColor;
+                using (Brush patch = new SolidBrush(Color.FromArgb(215, ground))) g.FillRectangle(patch, Rectangle.Inflate(label, (int)Math.Round(3 * s), 0));
+                TextRenderer.DrawText(g, top, small, label, Theme.Faint, labelFlags);
+            }
         }
         void DrawLine(Graphics g, RectangleF plot, double[] lane, double max, Color color, float s) {
-            float top = plot.Y, bottom = plot.Bottom - 1, right = plot.Right - 4 * s;
+            float top = plot.Y, bottom = plot.Bottom - 1, right = plot.Right - 1;
             PointF[] points = new PointF[count];
             for (int i = 0; i < count; i++) {
                 float x = right - (right - plot.X) * (count - 1 - i) / (Window - 1);
-                points[i] = new PointF(x, (float)(bottom - (bottom - top) * Math.Min(1, At(lane, i) / max)));
+                points[i] = new PointF(x, (float)(bottom - (bottom - top) * Math.Sqrt(Math.Min(1, At(lane, i) / max))));
             }
             using (GraphicsPath area = new GraphicsPath()) {
                 area.AddLine(points[0].X, bottom, points[0].X, points[0].Y);
-                area.AddCurve(points, 0.4f);
+                area.AddLines(points);
                 area.AddLine(points[count - 1].X, points[count - 1].Y, points[count - 1].X, bottom);
                 area.CloseFigure();
-                using (Brush fill = new SolidBrush(Color.FromArgb(30, color))) g.FillPath(fill, area);
+                using (Brush fill = new LinearGradientBrush(plot, Color.FromArgb(70, color), Color.FromArgb(6, color), LinearGradientMode.Vertical)) g.FillPath(fill, area);
             }
-            using (Pen line = new Pen(color, 1.5f * s) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawCurve(line, points, 0.4f);
-            PointF now = points[count - 1];
-            using (Brush halo = new SolidBrush(Color.FromArgb(60, color))) g.FillEllipse(halo, now.X - 4 * s, now.Y - 4 * s, 8 * s, 8 * s);
-            using (Brush dot = new SolidBrush(color)) g.FillEllipse(dot, now.X - 2.2f * s, now.Y - 2.2f * s, 4.4f * s, 4.4f * s);
+            using (Pen line = new Pen(color, 1.4f * s) { LineJoin = LineJoin.Round }) g.DrawLines(line, points);
         }
     }
 

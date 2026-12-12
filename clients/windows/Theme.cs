@@ -29,7 +29,7 @@ namespace Netlane {
         // Sending, beside the accent for receiving: the arrows ↑ and the lower speed lane.
         // The filled «Отключить VPN» button.
         internal static readonly Color Stop = Color.FromArgb(0xC4, 0x3B, 0x49), StopHover = Color.FromArgb(0xAD, 0x30, 0x3D);
-        internal static readonly Color Upload = Color.FromArgb(0xFF, 0xBF, 0x87);
+        internal static readonly Color Upload = Color.FromArgb(0xBC, 0x8A, 0xFF);
         internal static readonly Color Danger = Color.FromArgb(0xF2, 0x83, 0x7A);
         // Colors of the drawn fallback app icon (used only when the embedded .ico is missing).
         internal static readonly Color IconNavy = Color.FromArgb(0x09, 0x1A, 0x52), IconCyan = Color.FromArgb(0x00, 0xE5, 0xF5);
@@ -56,7 +56,7 @@ namespace Netlane {
         // Spec table "Состояния подключения": dot, ring and whether the ring can be pressed.
         // The ring speaks for the state, not for the action: when the tunnel is up it is Accent
         // with a halo, and red is left to the kill switch, to stopping and to failures. A red
-        // ring beside a green «Защищено» read as a fault in the very state that means "all good".
+        // ring beside a green «Подключено» read as a fault in the very state that means "all good".
         internal static StateStyle ForState(ConnectionView view) {
             switch (view) {
                 case ConnectionView.NoProfile: return new StateStyle(Faint, false, Faint, false, false);
