@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Net.NetworkInformation;
 
 namespace Netlane {
-    // Session line under the connect ring: "00:42:17 · ↓ 1,8 ГБ · ↑ 210,0 МБ".
+    // Formatting of session time, traffic and counts for the main window.
     internal static class SessionStats {
         // «1 адрес», «3 адреса», «31 адрес», «12 адресов».
         internal static string Count(int n, string one, string few, string many) {
@@ -16,15 +16,6 @@ namespace Netlane {
             long hours = (long)Math.Floor(span.TotalHours);
             return hours.ToString("00", CultureInfo.InvariantCulture) + ":" + span.Minutes.ToString("00", CultureInfo.InvariantCulture) + ":" + span.Seconds.ToString("00", CultureInfo.InvariantCulture);
         }
-
-        // Time always; traffic only when the adapter counters could be read.
-        internal static string SessionLine(TimeSpan duration, bool hasTraffic, long down, long up) {
-            string line = FormatDuration(duration);
-            return hasTraffic ? line + " · ↓ " + FormatBytes(down) + " · ↑ " + FormatBytes(up) : line;
-        }
-
-        internal static string FormatRate(double bytesPerSecond) { return FormatBytes((long)Math.Round(bytesPerSecond)) + "/с"; }
-        internal static string SpeedLine(double down, double up) { return "↓ " + FormatRate(down) + " · ↑ " + FormatRate(up); }
 
         // Binary units with one decimal and a Russian decimal comma.
         internal static string FormatBytes(long bytes) {
@@ -86,6 +77,11 @@ namespace Netlane {
             down = Advance(rx, ref baseDown, ref lastDown, ref doneDown);
             up = Advance(tx, ref baseUp, ref lastUp, ref doneUp);
             return true;
+        }
+        // STOPPED can arrive after Wintun has already removed the adapter.
+        internal void SampledTotals(out long down, out long up) {
+            down = doneDown + (lastDown - baseDown);
+            up = doneUp + (lastUp - baseUp);
         }
         DateTime rateAt = DateTime.MinValue;
         long rateDown, rateUp;

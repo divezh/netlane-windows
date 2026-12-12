@@ -364,17 +364,17 @@ namespace Netlane {
                 f.SetRoutesForTests();
                 Application.DoEvents();List<Control> all=AllControls(f);
                 DarkButton action=(DarkButton)all.First(c=>c is DarkButton&&c.Visible&&c.Text=="Отключиться");
-                Check(action.Kind==ButtonKind.Stop&&action.Enabled,"Connected: the action is the red «Отключиться».");
+                Check(action.Kind==ButtonKind.Stop&&action.Enabled,"Connected: the action is the outlined «Отключиться».");
                 // Only the set's sites go through the tunnel: «Подключено» and «выборочно», not «Защищено».
-                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title==MainForm.SelectiveTitle&&c.Subtitle.EndsWith(" · выборочно")),"Connected with a selective set: «Подключено · выборочно» in the page header.");
+                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Подключено"&&c.Subtitle.EndsWith(" · выборочно")),"Connected with a selective set: «Подключено · выборочно» in the page header.");
                 string selectiveSet=f.State.SelectedRuleSetId;
                 f.State.SelectRuleSet(f.State.AvailableRuleSets.First(r=>r.Routing.Mode=="general").Id);Application.DoEvents();
-                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Защищено"&&!c.Subtitle.Contains("выборочно")&&!c.Subtitle.Contains("UDP")&&!c.Subtitle.Contains("TCP")),"Connected with all traffic: «Защищено» in the page header, no «UDP/TCP».");
+                Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Подключено"&&!c.Subtitle.Contains("выборочно")&&!c.Subtitle.Contains("UDP")&&!c.Subtitle.Contains("TCP")),"Connected with all traffic: «Подключено» in the page header, no «UDP/TCP».");
                 f.State.SelectRuleSet(selectiveSet);Application.DoEvents();
                 Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Subtitle.Contains("HTTP/2")&&c.Subtitle.StartsWith("Амстердам")),"Connected: location and protocol under the status.");
-                Check(all.Any(c=>c is Label&&c.Visible&&c.Text.StartsWith("В сети 00:42:17")),"Connected: session time under the big button.");
-                Check(all.OfType<SpeedGraph>().Any(c=>c.Visible&&c.Totals=="За сеанс ↓ 1,8 ГБ · ↑ 210,0 МБ"),"Connected: received and sent for the session under the speed plot.");
-                Check(!all.Any(c=>c is Label&&c.Visible&&c.Text.StartsWith("В сети")&&c.Text.Contains("↓")),"Connected: the line under the big button keeps only the time.");
+                Check(all.Any(c=>c is Label&&c.Visible&&c.Text=="00:42:17") && all.Any(c=>c.Visible&&c.Text=="Текущая сессия"),"Connected: live clock in the session header.");
+                Check(all.OfType<SpeedGraph>().Any(c=>c.Visible&&c.Download=="↓ 1,8 ГБ"&&c.Upload=="↑ 210,0 МБ"&&c.SampleCount==60),"Connected: traffic and 60 samples.");
+                Check(!all.Any(c=>c.Visible&&c.Text=="Последняя сессия"),"Connected: previous totals are hidden.");
                 LocationsTable table=(LocationsTable)all.First(c=>c is LocationsTable);
                 Check(table.Visible&&table.RowCount==2&&table.SelectedName=="Амстердам","Two locations: both are rows of the table: "+table.RowCount);
                 if(Type.GetType("Mono.Runtime")==null)foreach(string caption in new[]{"Ваш IP","Набор правил","Транспорт"}){Label label=all.OfType<Label>().FirstOrDefault(c=>c.Text==caption);Check(label!=null&&TextRenderer.MeasureText(label.Text,label.Font).Width<=label.Width,"Session caption fits in the interface font: "+caption+(label==null?"":" "+TextRenderer.MeasureText(label.Text,label.Font).Width+"/"+label.Width));}
@@ -387,6 +387,15 @@ namespace Netlane {
                 Size normal=f.ClientSize;
                 foreach(Size size in new[]{normal,new Size(860,520),new Size(1200,760),normal}) {
                     if(size==normal)f.ClientSize=size;else f.Size=size;Application.DoEvents();
+                    var header=all.Single(c=>c.Visible&&c.Text=="Текущая сессия");
+                    var graph=all.OfType<SpeedGraph>().Single();
+                    if(Type.GetType("Mono.Runtime")==null)foreach(string caption in new[]{"Ваш IP","IP VPN","Набор правил","Транспорт"}){Label label=all.OfType<Label>().FirstOrDefault(c=>c.Visible&&c.Text==caption);if(label!=null)Check(TextRenderer.MeasureText(label.Text,label.Font).Width<=label.Width,"Session caption stays on one line at "+f.ClientSize+": "+caption+" "+TextRenderer.MeasureText(label.Text,label.Font).Width+"/"+label.Width);}
+                    if(Type.GetType("Mono.Runtime")==null){StatusBlock status=all.OfType<StatusBlock>().Single(c=>c.Visible);using(Font font=Theme.Font(Theme.BodySize))Check(TextRenderer.MeasureText(status.Subtitle,font).Width<=status.Width,"Status line fits at "+f.ClientSize+": "+status.Subtitle);}
+                    Check(header.PointToScreen(Point.Empty).Y==table.PointToScreen(Point.Empty).Y &&
+                          header.PointToScreen(new Point(0,header.Height))==graph.PointToScreen(Point.Empty) &&
+                          header.Width==graph.Width,"Session and server headers align at "+f.ClientSize);
+                    int contentBottom=Math.Max(graph.PointToScreen(new Point(0,graph.Height)).Y,table.PointToScreen(new Point(0,Math.Min(table.Height,table.ContentHeight))).Y);
+                    Check(Math.Abs(f.DividerBottomForTests-contentBottom)<=1,"The divider ends with the content at "+f.ClientSize+": "+f.DividerBottomForTests+"/"+contentBottom);
                     foreach(Control control in all) {
                         if(!control.Visible||control.Parent==null)continue;
                         Rectangle bounds=control.Bounds, client=control.Parent.ClientRectangle;
@@ -406,6 +415,23 @@ namespace Netlane {
                 Check(routing.Text=="Мои правила"&&routing.Visible,"«Набор правил» shows the set in use: "+routing.Text);
                 Label versionLabel=(Label)all.First(c=>c is Label&&c.Text.StartsWith("v"));Check(TextRenderer.MeasureText(versionLabel.Text,versionLabel.Font).Width<=versionLabel.Width+4,"Footer version fits: "+versionLabel.Text);
             }
+            using (MainForm f=new MainForm(true,"dashboard",ConnectionView.Connected)) {
+                f.Show();Application.DoEvents();
+                var all=AllControls(f);
+                DarkButton action=all.OfType<DarkButton>().Single(c=>c.Visible&&c.Text=="Отключиться");
+                var graph=all.OfType<SpeedGraph>().Single();
+                var table=all.OfType<LocationsTable>().Single();
+                Point origin=action.PointToScreen(Point.Empty), tableOrigin=table.PointToScreen(Point.Empty);
+                double rate=graph.Last(false); f.OnTimerTick();
+                Check(graph.SampleCount==60&&graph.Last(false)!=rate,"Preview updates the 60-point plot.");
+                Check(all.Any(c=>c.Visible&&c.Text=="IP VPN"),"Full tunnel shows VPN address.");
+                action.PerformClick(); Application.DoEvents();
+                Check(action.Text=="Подключиться"&&!graph.Visible&&all.Any(c=>c.Visible&&c.Text=="Ваш IP"),"Preview returns to the idle panel.");
+                Check(action.PointToScreen(Point.Empty)==origin&&table.PointToScreen(Point.Empty)==tableOrigin,"No movement on disconnect.");
+                table.PickRow(1);
+                action.PerformClick(); Application.DoEvents();
+                Check(table.SelectedName=="Москва"&&action.Text=="Отключиться"&&graph.Visible&&graph.SampleCount==60,"Preview toggles back on selected server.");
+            }
             foreach(KeyValuePair<string,int> sample in new[]{new KeyValuePair<string,int>("one-server",1),new KeyValuePair<string,int>("three-servers",3),new KeyValuePair<string,int>("six-servers",6),new KeyValuePair<string,int>("ten-servers",10)})
             using (MainForm f=new MainForm(true,sample.Key,ConnectionView.Connected)) {
                 f.Show();Application.DoEvents();
@@ -417,9 +443,15 @@ namespace Netlane {
                 DarkButton action=(DarkButton)all.First(c=>c is DarkButton&&c.Visible&&c.Text=="Подключиться");
                 Check(action.Kind==ButtonKind.Primary,"Idle: the action is the primary «Подключиться».");
                 Check(all.OfType<StatusBlock>().Any(c=>c.Visible&&c.Title=="Не подключено"),"Idle status.");
-                Check(!all.Any(c=>c is Label&&c.Visible&&(c.Text.StartsWith("↓ ")||c.Text.StartsWith("↑ "))),"Idle: no traffic in the session rows.");
+                Check(all.Any(c=>c.Visible&&c.Text=="1,8 ГБ")&&all.Any(c=>c.Visible&&c.Text=="210,0 МБ"),"Idle: show last download and upload totals.");
                 SpeedGraph lanes=new SpeedGraph(); lanes.Push(2048,100); lanes.Push(4096,300);
                 Check(lanes.SampleCount==2&&lanes.Peak==4096&&lanes.UpPeak==300&&lanes.Last(true)==300&&lanes.Last(false)==4096,"Speed lanes keep receive and send apart.");
+                Check(SpeedGraph.Rate(4800000)=="38,4 Мбит/с","Decimal megabits per second.");
+                lanes.SetTraffic(true,123,456); lanes.SetTraffic(false,0,0);
+                Check(lanes.Download=="↓ 123 Б"&&!lanes.Available,"A missed reading keeps the plot and the last totals.");
+                lanes.Reset();
+                Check(lanes.SampleCount==0 && lanes.Download==null && lanes.Upload==null,"Graph resets with session totals.");
+                Check(all.Any(c=>c.Visible&&c.Text=="Последняя сессия") && all.Any(c=>c.Visible&&c.Text=="01:12:05") && !all.OfType<SpeedGraph>().Any(c=>c.Visible),"Idle: previous session replaces live graph.");
                 lanes.Dispose();
             }
             using (MainForm f=new MainForm(true,null,ConnectionView.Idle)) {
@@ -437,7 +469,7 @@ namespace Netlane {
                 Check(chosen.AutoTransport&&f.TransportIndexForTests==0&&chosen.EffectiveProtocol==chosen.AutoChoice(DateTime.UtcNow),"«Авто» starts on HTTP/3 or on a recent fallback.");
                 chosen.Transport=before;f.RefreshState();
                 Check(AllControls(f).Any(c=>c is SegmentedControl&&c.AccessibleName=="Транспорт"&&c.Visible&&((SegmentedControl)c).Items.Length==3),"The main page shows the three-way transport switch.");
-                Check(AllControls(f).Any(c=>c is Label&&c.Visible&&c.Text=="Подключение")&&AllControls(f).Any(c=>c is Label&&c.AccessibleName=="Ваш IP"&&c.Visible)&&!AllControls(f).Any(c=>c is Label&&c.Visible&&c.Text=="Время"),"Disconnected: the «Сеть» block with the IP instead of an empty session.");
+                Check(!AllControls(f).Any(c=>c is Label&&c.Visible&&c.Text=="Подключение")&&AllControls(f).Any(c=>c is Label&&c.AccessibleName=="Ваш IP"&&c.Visible)&&!AllControls(f).Any(c=>c is Label&&c.Visible&&c.Text=="Время"),"Disconnected: the «Сеть» block with the IP instead of an empty session.");
                 int pingAsks=0,addAsks=0; table.PingRequested+=delegate{pingAsks++;}; table.AddRequested+=delegate{addAsks++;};
                 table.RequestPing(); table.RequestAdd(); table.Checking=true; table.RequestPing(); table.Checking=false;
                 Check(pingAsks==1&&addAsks==1,"The refresh glyph and the add row raise their actions; a running check ignores another: "+pingAsks+"/"+addAsks);
@@ -723,11 +755,15 @@ namespace Netlane {
         static void SpeedTests() {
             FakeTraffic f=new FakeTraffic();TrafficMeter meter=new TrafficMeter(f);meter.Start();DateTime t=new DateTime(2026,11,3,12,0,0,DateTimeKind.Utc);double d,u;
             Check(meter.TryGetRate(t,out d,out u)&&d==0&&u==0,"First reading has no rate yet.");
-            f.Rx=15938355;f.Tx=1258291;Check(meter.TryGetRate(t.AddSeconds(1),out d,out u)&&SessionStats.SpeedLine(d,u)=="↓ 15,2 МБ/с · ↑ 1,2 МБ/с","Speed line from two readings: "+SessionStats.SpeedLine(d,u));
-            f.Rx=99999999;Check(meter.TryGetRate(t.AddSeconds(1.2),out d,out u)&&SessionStats.FormatRate(d)=="15,2 МБ/с","Readings closer than 0.5 s keep the previous rate.");
+            f.Rx=15938355;f.Tx=1258291;Check(meter.TryGetRate(t.AddSeconds(1),out d,out u)&&SpeedGraph.Rate(d)=="127,5 Мбит/с"&&SpeedGraph.Rate(u)=="10,1 Мбит/с","Rates from two readings: "+SpeedGraph.Rate(d)+" / "+SpeedGraph.Rate(u));
+            f.Rx=99999999;Check(meter.TryGetRate(t.AddSeconds(1.2),out d,out u)&&SpeedGraph.Rate(d)=="127,5 Мбит/с","Readings closer than 0.5 s keep the previous rate.");
             f.Rx=100;f.Tx=50;Check(meter.TryGetRate(t.AddSeconds(3),out d,out u)&&d>=0&&u>=0,"A recreated adapter never gives a negative rate.");
             f.Ok=false;Check(!meter.TryGetRate(t.AddSeconds(5),out d,out u),"No counters, no rate.");
-            Check(SessionStats.FormatRate(512)=="512 Б/с","Small rates in bytes.");
+            long rx,tx; meter.SampledTotals(out rx,out tx);
+            Check(rx==15938355+100 && tx==1258291+50,"Closing after the adapter disappears keeps last sampled totals.");
+            Check(MainForm.SaveFailureReason(new UnauthorizedAccessException("x")).Contains("Контролируемый доступ")&&MainForm.SaveFailureReason(new System.IO.IOException("x"))=="файл занят другой программой","A failed save names the reason in plain words.");
+            Check(MainForm.PlainSuccess("HTTP/3 · подключено")&&!MainForm.PlainSuccess("HTTP/3 не подключился → HTTP/2 · подключено")&&!MainForm.PlainSuccess("HTTP/3 · нет ответа")&&MainForm.ShortAttempt("HTTP/3 не подключился → HTTP/2 · подключено")=="HTTP/3 → HTTP/2 · подключено","The status line names only a fallback or a failure, in short.");
+            Check(SpeedGraph.Rate(512)=="4 Кбит/с"&&SpeedGraph.Rate(0)=="0 Кбит/с"&&SpeedGraph.Rate(124990)=="1,0 Мбит/с","Under a megabit in kilobits; 999,9 Кбит/с rounds up to megabits.");
         }
         static void ImportTests() {
             string c,n;ServerName.Split("\U0001F1F3\U0001F1F1 Амстердам",out c,out n);Check(c=="NL"&&n=="Амстердам","Flag split.");
@@ -740,7 +776,6 @@ namespace Netlane {
             Server auto=new Server{Protocol="http2",Transport="auto"};Check(auto.EffectiveProtocol=="http3","«Авто» tries HTTP/3 first.");auto.AutoProtocol="http2";auto.AutoFallbackAt=DateTime.UtcNow.AddHours(-1).ToString("o");Check(auto.EffectiveProtocol=="http2","«Авто» remembers a recent fallback to HTTP/2.");
             auto.AutoFallbackAt=DateTime.UtcNow.AddHours(-7).ToString("o");Check(auto.EffectiveProtocol=="http3","«Авто» tries HTTP/3 again once the fallback is old.");
             auto.AutoFallbackAt=null;Check(auto.EffectiveProtocol=="http3","A fallback without a time (older state) does not pin HTTP/2.");
-            Check(MainForm.HumanDuration(30)=="меньше минуты"&&MainForm.HumanDuration(4325)=="1 ч 12 мин"&&MainForm.HumanDuration(600)=="10 мин","Session length in words.");
             Check(new Subscription{Name="\U0001F1F5\U0001F1F1 Warsaw",Url="https://panel.example/sub/abc"}.DisplayName=="Warsaw"&&new Subscription{Name="\U0001F1F5\U0001F1F1",Url="https://panel.example/sub/abc"}.DisplayName=="panel.example","A subscription name drops the flag emoji; a bare flag falls back to the host.");
             ServerName.Split("\U0001F1F3 Амстердам",out c,out n);Check(c==null&&n=="\U0001F1F3 Амстердам","Lone indicator kept.");
             ServerName.Split("\U0001F1FF\U0001F1FF Test",out c,out n);Check(c=="ZZ"&&n=="Test","Unknown code still parsed; drawing falls back.");
@@ -1291,9 +1326,7 @@ namespace Netlane {
                 Check(PreviewRequest.Parse(new string[0])==null&&PreviewRequest.Parse(new[]{"--worker","x","1"})==null,"Normal start is not a preview.");
                 bool badPreview=false;try{PreviewRequest.Parse(new[]{"--preview","--state=bogus"});}catch(ArgumentException){badPreview=true;}Check(badPreview,"Unknown state accepted.");
                 badPreview=false;try{PreviewRequest.Parse(new[]{"--render"});}catch(ArgumentException){badPreview=true;}Check(badPreview,"Render without output accepted.");
-                Check(MainForm.StatusLineFor(ConnectionView.Connected,false)=="Защищено · HTTP/2"&&MainForm.StatusLineFor(ConnectionView.Connected,true)=="Защищено · HTTP/3"&&MainForm.StatusLineFor(ConnectionView.NoProfile,false)=="Профиль не добавлен"&&MainForm.StatusLineFor(ConnectionView.Idle,false)=="Не подключено"&&MainForm.StatusLineFor(ConnectionView.Reconnecting,false)=="Переподключение"&&MainForm.StatusLineFor(ConnectionView.KillSwitch,false)=="Интернет заблокирован"&&MainForm.StatusLineFor(ConnectionView.Error,false)=="Требуется внимание"&&MainForm.StatusLineFor(ConnectionView.Connecting,false)=="Подключение…","Status line texts.");
                 pr=PreviewRequest.Parse(new[]{"--preview","--host=very-long-hostname.example.com"});Check(pr!=null&&pr.Host=="very-long-hostname.example.com","Preview host override.");
-                Check(SessionStats.SessionLine(new TimeSpan(0,42,17),true,1932735283,220200960)=="00:42:17 · ↓ 1,8 ГБ · ↑ 210,0 МБ"&&SessionStats.SessionLine(new TimeSpan(0,0,5),false,0,0)=="00:00:05","Session line.");
                 Check(SessionStats.FormatBytes(1048575)=="1,0 МБ"&&SessionStats.FormatBytes(1048575L*1024)=="1,0 ГБ","Rounding must carry into the next unit.");
                 using (RuleSetEditor routingForm = new RuleSetEditor(new RuleSet { Name = "Тест", Routing = new Routing { Destinations = new List<string> { "*.example.com", "10.0.0.0/8" } } }, false)) {
                     List<Control> all = AllControls(routingForm);
@@ -1313,7 +1346,7 @@ namespace Netlane {
                     linkBox.Text = "  tt://?AQEB  "; Check(importForm.TryAccept(out rejectedWith) && importForm.Link == "tt://?AQEB" && importForm.DialogResult == DialogResult.OK, "Import: valid link accepted and trimmed.");
                 }
                 // Final review fixes.
-                Check(MainForm.StatusLineFor(ConnectionView.Disconnecting,false)=="Отключение…"&&!Theme.ForState(ConnectionView.Disconnecting).RingEnabled&&!Theme.ForState(ConnectionView.Disconnecting).RingHalo,"Disconnecting has its own status line.");
+                Check(MainForm.TitleFor(ConnectionView.Disconnecting)=="Отключение…"&&!Theme.ForState(ConnectionView.Disconnecting).RingEnabled&&!Theme.ForState(ConnectionView.Disconnecting).RingHalo,"Disconnecting has its own title.");
                 Check(Theme.Selection.A==255&&Theme.Selection.ToArgb()==Theme.Blend(Theme.Accent,Theme.Card,31).ToArgb()&&Theme.Blend(Color.FromArgb(255,0,0),Color.FromArgb(0,0,255),128).R==128,"Opaque selection colour.");
                 using (MainForm reviewForm = new MainForm(true)) {
                     List<Control> all = new List<Control>(); Stack<Control> pending = new Stack<Control>(); pending.Push(reviewForm);
@@ -1322,7 +1355,6 @@ namespace Netlane {
                     Check(all.OfType<StatusBlock>().Any(c => c.Subtitle.Contains("попытка 2")) && !all.Any(c => c is Label && c.Text.StartsWith("00:")), "Timer must not fill the session line or wipe the reconnect explanation outside Connected.");
                     reviewForm.ShowPreviewState(ConnectionView.NoProfile); Check(!all.OfType<StatusBlock>().Any(c => c.Visible), "No profile: no state header is shown.");
                 }
-                Check(MainForm.StatusLineFor(ConnectionView.Reconnecting,false,3)=="Переподключение: попытка 3"&&MainForm.StatusLineFor(ConnectionView.Reconnecting,false,0)=="Переподключение","Reconnect status line carries the attempt number.");
                 Check(AdapterTraffic.Matches("Netlane","Wintun Userspace Tunnel",System.Net.NetworkInformation.OperationalStatus.Up)&&AdapterTraffic.Matches("Ethernet 3","Netlane",System.Net.NetworkInformation.OperationalStatus.Up)&&AdapterTraffic.Matches("WinTrustTunnel","Wintun Userspace Tunnel",System.Net.NetworkInformation.OperationalStatus.Up)&&!AdapterTraffic.Matches("Netlane","Wintun",System.Net.NetworkInformation.OperationalStatus.Down)&&!AdapterTraffic.Matches("Ethernet","Realtek",System.Net.NetworkInformation.OperationalStatus.Up),"Only the running VPN adapter is counted.");
                 MainWindowTests();
                 SwitchTests();
