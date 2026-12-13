@@ -401,7 +401,7 @@ namespace Netlane {
                     if(strip.Visible) {
                         Check(strip.PointToScreen(Point.Empty).Y>=contentBottom,"The winter station stays below the content at "+f.ClientSize+": "+strip.PointToScreen(Point.Empty).Y+"/"+contentBottom);
                         Check(table.Height>=table.ContentHeight,"With the winter station the table still shows every location at "+f.ClientSize);
-                        Check(strip.Height<=(int)(124*f.DeviceDpi/96f)&&strip.Height>=(int)(100*f.DeviceDpi/96f),"The winter station keeps its size range: "+strip.Height);
+                        Check(strip.Height==(int)(100*f.DeviceDpi/96f),"The winter station keeps its size range: "+strip.Height);
                     }
                     foreach(Control control in all) {
                         if(!control.Visible||control.Parent==null)continue;

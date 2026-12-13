@@ -3,7 +3,7 @@
 # Writes clients/windows/Station.bin (a 256-colour palette, then 320 frames of 400 x 80 as gzip blocks of
 # palette indices) and previews in artifacts/. The seed is fixed, so the palette and the frames come out the
 # same every time; another zlib may only compress them differently.
-from PIL import Image,ImageDraw,ImageFilter
+from PIL import Image,ImageDraw,ImageFilter,ImageEnhance
 from math import sin,cos,pi
 import random,struct,gzip
 from pathlib import Path
@@ -21,7 +21,7 @@ ink='101e39';blue='233e64';ice='a9d9f6';snow='ecfaff';mint='3aeadf';light='ffe8a
 bg=Image.new('RGB',(W,H));canvas(bg)
 for y,c in enumerate('111c3d 162449 1d305b 263b6a 304877 40588b 536998 747ca5 988eb4 c49bb3 f5b7a3'.split()):r(0,y*4-12,400,80,c)
 for _ in range(62):r(R(0,399),R(-12,17),1,1,rng.choice([ice,'637fac','486496']))
-dot(155,9,5,'ffedbf');dot(157,7,4,'40588b')
+dot(155,11,4,'ffedbf');dot(157,10,3,'536998')
 for x,y in [(89,6),(185,8),(249,0),(27,4),(367,8)]:
  r(x,y,1,3,ice);r(x-1,y+1,3,1,snow)
 for _ in range(25):
@@ -121,7 +121,7 @@ def render(t):
    if front!=(v==3):continue
    x=(a+int(4*sin(p+2*pi*t/320))+t*5//4)%400 if v==3 else (a+int(5*sin(p+2*pi*t/320)))%400
    y=(b+t*v//4)%80-12
-   if 272<=x<=324 and 9<=y<=17:continue
+   if 272<=x<=324 and 9<=y-(12 if front else 0)<=17:continue
    r(x,y,1+int(p<5 and front),1,'e4ffff' if front else '8cacca')
  falls(False)
  nose=round(-14+4.15*(t-32))
@@ -157,8 +157,15 @@ def render(t):
   u=(t+7*j)%40
   if u<24:r(276-u//3,39-u//4,2,1,'aec4d3')
  r(332,57,3,1,orange);r(334,55+round(sin(t*pi/20)),1,3,orange)
+ # Keep the lettering and faces intact at 2x. Shorten the roof,
+ # posts, walls and platform by omitting selected pixel rows.
+ compact=im.copy()
+ rows=[y for y in range(6,64) if y not in (21,23,27,30,32,44,50,52)]
+ for i,y in enumerate(rows):
+  compact.paste(im.crop((0,y+12,W,y+13)),(0,30+i))
+ canvas(compact)
  falls(True)
- return im
+ return ImageEnhance.Color(compact).enhance(.90).point(lambda v:round(v*.84))
 if __name__=='__main__':
  frames=[render((t+76)%320) for t in range(320)]
  pal=Image.new('RGB',(400,80*16))
@@ -172,7 +179,7 @@ if __name__=='__main__':
    pic=frame.quantize(palette=pal,dither=Image.Dither.NONE)
    block=gzip.compress(pic.tobytes(),6,mtime=0)
    f.write(struct.pack('<i',len(block))+block)
-   if i in (0,76):pic.crop((0,12,400,80)).resize((1200,204),0).save('artifacts/scene%d.png'%i)
+   if i in (0,76):pic.crop((29,30,371,80)).resize((1368,200),0).save('artifacts/scene%d.png'%i)
 
-   preview.append(pic.crop((0,12,400,80)).resize((1200,204),0))
+   preview.append(pic.crop((29,30,371,80)).resize((1368,200),0))
  preview[0].save('artifacts/Alpine.gif',save_all=True,append_images=preview[1:],duration=40,loop=0,optimize=False)

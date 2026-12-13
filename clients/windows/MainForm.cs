@@ -568,8 +568,8 @@ namespace Netlane {
         }
         // The winter station takes only the room the content leaves: with many locations or a short window
         // it shrinks, and below its smallest size it hides instead of squeezing the table.
-        // 62 picture rows at 2×: down to the moon and the Netlane sign; below 50 rows the station is too cut to show.
-        const int StationMax = 124, StationMin = 100, StationGap = 12;
+        // 50 picture rows at 2×: down to the moon and the Netlane sign; below 50 rows the station is too cut to show.
+        const int StationMax = 100, StationMin = 100, StationGap = 12;
         bool fittingStation, stationRefitQueued;
         Control homeFooter;
         // Called while the window is still being laid out (a resize), so the change is applied with an explicit
