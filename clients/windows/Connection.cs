@@ -261,7 +261,11 @@ namespace Netlane {
                             viaConfigs.Add(Path.Combine(directory, viaName));
                             EngineLog.Write("route " + i + " «" + via.Name + "»: " + via.Destinations.Count + " sites, " + via.Applications.Count + " programs, endpoint " + (addresses.Count == 0 ? "unresolved" : String.Join(" ", addresses)) + "\n" + EngineLog.Mask(viaText));
                         }
-                        string configText = EngineLog.Level(request.Profile.EngineConfig(request.SocksPort, coexist, viaEndpoints.Distinct()), debug);
+                        bool directIPv6 = request.SocksPort != 0 || RouteException.HasDirectIPv6();
+                        bool ipv6Outside = request.SocksPort == 0 && !request.Profile.TunnelsIPv6(directIPv6);
+                        if (ipv6Outside) EngineLog.Write("ipv6: the computer has no IPv6 of its own; the selective session leaves IPv6 out of the tunnel");
+                        bool ipv6Announced = false;
+                        string configText = EngineLog.Level(request.Profile.EngineConfig(request.SocksPort, coexist, viaEndpoints.Distinct(), directIPv6), debug);
                         File.WriteAllText(config, configText, new UTF8Encoding(false));
                         EngineLog.Write("session.toml (password masked):\n" + EngineLog.Mask(configText));
                         // The session must be able to reach its endpoint even when another VPN owns
@@ -271,7 +275,16 @@ namespace Netlane {
                             RouteException.Add(routed);
                             LocalDomains.Apply(request.Profile.LocalDomains, coexist.DnsServers);
                             // Address changes come in bursts (our own adapter, Wi-Fi reconnects): act once they settle.
-                            routeRefresh = new System.Threading.Timer(delegate { try { RouteException.Refresh(routed); } catch (Exception error) { EngineLog.Write("route: refresh failed: " + error.Message); } });
+                            // A network with IPv6 after a session that left IPv6 out (Wi-Fi changed): the rule set's
+                            // sites would reach it past the tunnel, so the client reconnects once with IPv6 in it.
+                            routeRefresh = new System.Threading.Timer(delegate {
+                                try { RouteException.Refresh(routed); } catch (Exception error) { EngineLog.Write("route: refresh failed: " + error.Message); }
+                                if (ipv6Outside && !ipv6Announced && RouteException.HasDirectIPv6()) {
+                                    ipv6Announced = true;
+                                    EngineLog.Write("ipv6: the network now has IPv6; reconnecting with IPv6 in the tunnel");
+                                    send("IPV6_APPEARED");
+                                }
+                            });
                             System.Threading.Timer refresh = routeRefresh;
                             addressChanged = delegate { try { refresh.Change(2000, System.Threading.Timeout.Infinite); } catch (ObjectDisposedException) { } };
                             NetworkChange.NetworkAddressChanged += addressChanged;

@@ -1274,6 +1274,16 @@ namespace Netlane {
                 Reject(Fixture.Replace("vpn.example.com:443","user@vpn.example.com:443"));Reject(new string('x',32769));
                 string config=profile.EngineConfig(0);Check(config.Contains("[listener.tun]")&&config.Contains("skip_verification = false")&&config.Contains("killswitch_enabled = true"),"Unsafe TUN configuration.");
                 Check(config.Contains("included_routes = [\"0.0.0.0/0\", \"2000::/3\"]")&&config.Contains("100.64.0.0/10")&&config.Contains("192.168.0.0/16")&&config.Contains("224.0.0.0/3"),"TUN routes missing: the official CLI installs no routes when included_routes is absent.");
+                // No IPv6 of its own: a selective session leaves IPv6 alone, «everything through VPN» keeps it.
+                Profile selective=Profile.Import(Fixture);selective.Routing.Mode="selective";selective.Routing.Destinations.Add("example.com");
+                Check(selective.EngineConfig(0,null,null,false).Contains("included_routes = [\"0.0.0.0/0\"]\n")&&!selective.EngineConfig(0,null,null,false).Contains("2000::/3"),"Selective without IPv6: IPv6 stays out of the tunnel.");
+                Check(selective.EngineConfig(0,null,null,true).Contains(Profile.IncludedRoutes)&&selective.EngineConfig(0).Contains(Profile.IncludedRoutes),"Selective with IPv6 (and by default): IPv6 goes into the tunnel.");
+                Check(profile.EngineConfig(0,null,null,false).Contains(Profile.IncludedRoutes),"Everything through VPN keeps IPv6 in the tunnel even without IPv6 of its own.");
+                Check(!selective.EngineConfig(18090,null,null,false).Contains("included_routes"),"SOCKS sessions take no routes.");
+                IPAddress[] noAddress=new IPAddress[0];
+                Check(RouteException.IsGlobalIPv6(IPAddress.Parse("2a02:2168:1:2::5"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("fe80::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("fd7a:115c:a1e0::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("2001:0:4136:e378::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("192.0.2.1")),"Global IPv6: 2000::/3 without Teredo, link-local, ULA or IPv4.");
+                Check(RouteException.DirectIPv6(new[]{IPAddress.Parse("fe80::1")},new[]{IPAddress.Parse("fe80::5"),IPAddress.Parse("2a02:2168:1:2::5")}),"Gateway and global address: direct IPv6.");
+                Check(!RouteException.DirectIPv6(noAddress,new[]{IPAddress.Parse("2a02:2168:1:2::5")})&&!RouteException.DirectIPv6(new[]{IPAddress.Parse("fe80::1")},new[]{IPAddress.Parse("fe80::5"),IPAddress.Parse("fd7a:115c:a1e0::1")})&&!RouteException.DirectIPv6(new[]{IPAddress.Parse("192.168.10.1")},new[]{IPAddress.Parse("2a02:2168:1:2::5")}),"No IPv6 gateway or only link-local/ULA addresses: no direct IPv6.");
                 config=profile.EngineConfig(18090);Check(config.Contains("127.0.0.1:18090")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"SOCKS test modifies system routing.");
                 string dir=Path.Combine(Path.GetTempPath(),"Netlane-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
                 try {
