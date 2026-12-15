@@ -123,6 +123,15 @@ namespace Netlane {
         // so IPv6 that reaches the tunnel is dropped and applications fall back to IPv4 instead of
         // leaving past the VPN.
         internal const string IncludedRoutes = "included_routes = [\"0.0.0.0/0\", \"2000::/3\"]";
+        // A selective session on a computer without IPv6 of its own leaves IPv6 alone. Direct traffic
+        // cannot leave as IPv6 there: with 2000::/3 in the tunnel, Windows still offers IPv6 to
+        // applications, and every direct IPv6 connection fails in the engine («Failed to protect socket»)
+        // instead of the application using IPv4 straight away. There is no IPv6 to leak in that case.
+        internal const string IncludedRoutesIPv4 = "included_routes = [\"0.0.0.0/0\"]";
+
+        // Whether the tunnel takes IPv6: always for «everything through VPN», where it keeps IPv6 from
+        // leaving past the VPN; for a selective session only when the computer has IPv6 of its own.
+        internal bool TunnelsIPv6(bool directIPv6) { return directIPv6 || Routing == null || Routing.Mode != "selective"; }
 
         public string EngineConfig(int socksPort) { return EngineConfig(socksPort, null); }
         public string EngineConfig(int socksPort, Coexistence coexist) { return EngineConfig(socksPort, coexist, null); }
@@ -130,7 +139,8 @@ namespace Netlane {
         // coexist: other VPNs found at connect time. Their networks stay out of the tunnel, their DNS
         // stays reachable and Kill Switch is not applied for the session, since it would cut them off.
         // viaEndpoints: IPv4 addresses of the route servers; their own tunnels must not enter this one.
-        public string EngineConfig(int socksPort, Coexistence coexist, IEnumerable<string> viaEndpoints) {
+        // directIPv6: the computer has IPv6 of its own (RouteException.HasDirectIPv6) at connect time.
+        public string EngineConfig(int socksPort, Coexistence coexist, IEnumerable<string> viaEndpoints, bool directIPv6 = true) {
             Validate();
             SessionRoutes routes = Routes ?? new SessionRoutes();
             if (routes.Via.Count > 0 && !EngineSpec.SupportsApplications) throw new FormatException("Для маршрутов через другие серверы нужна сборка Netlane с расширенным движком.");
@@ -143,7 +153,7 @@ namespace Netlane {
             if (socksPort == 0) {
                 IEnumerable<string> excluded = Coexistence.BaseExcluded.Concat(coexist.Excluded).Concat(BypassNetworks)
                     .Concat((viaEndpoints ?? Enumerable.Empty<string>()).Select(ip => ip + "/32")).Distinct();
-                listener = "[listener.tun]\ndevice_name = \"Netlane\"\nchange_system_dns = true\n" + IncludedRoutes + "\nexcluded_routes = [" + String.Join(", ", excluded.Select(Quote)) + "]\n";
+                listener = "[listener.tun]\ndevice_name = \"Netlane\"\nchange_system_dns = true\n" + (TunnelsIPv6(directIPv6) ? IncludedRoutes : IncludedRoutesIPv4) + "\nexcluded_routes = [" + String.Join(", ", excluded.Select(Quote)) + "]\n";
                 // Patched engine (0004): direct traffic follows the system routes, so it reaches the
                 // other VPNs; their DNS servers pass the engine's DNS restriction.
                 if (EngineSpec.SupportsApplications) {

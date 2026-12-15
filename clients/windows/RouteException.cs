@@ -106,6 +106,38 @@ namespace Netlane {
             return !candidates.Contains((int)bestIndex);
         }
 
+        // A global IPv6 address Windows would use for the internet: 2000::/3 except Teredo (2001::/32).
+        internal static bool IsGlobalIPv6(IPAddress address) {
+            if (address == null || address.AddressFamily != AddressFamily.InterNetworkV6) return false;
+            byte[] b = address.GetAddressBytes();
+            if ((b[0] & 0xE0) != 0x20) return false;
+            return !(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0);
+        }
+
+        // An adapter reaches the IPv6 internet by itself when it has an IPv6 gateway and a global address.
+        internal static bool DirectIPv6(IEnumerable<IPAddress> gateways, IEnumerable<IPAddress> addresses) {
+            return gateways.Any(g => g != null && g.AddressFamily == AddressFamily.InterNetworkV6 && !g.Equals(IPAddress.IPv6Any))
+                && addresses.Any(IsGlobalIPv6);
+        }
+
+        // Whether the computer has IPv6 of its own, outside Netlane's adapter. Any adapter counts, other
+        // VPNs included: a false «no» would let IPv6 of the rule set's sites leave past the tunnel.
+        // When the adapters cannot be read, the answer is «yes» and the tunnel keeps IPv6 as before.
+        internal static bool HasDirectIPv6() {
+            try {
+                foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces()) {
+                    if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    if (String.Equals(adapter.Name, "Netlane", StringComparison.OrdinalIgnoreCase)) continue;
+                    IPInterfaceProperties properties = adapter.GetIPProperties();
+                    if (DirectIPv6(properties.GatewayAddresses.Select(g => g.Address), properties.UnicastAddresses.Select(u => u.Address))) return true;
+                }
+                return false;
+            } catch (Exception error) {
+                EngineLog.Write("ipv6: cannot read the adapters: " + error.Message);
+                return true;
+            }
+        }
+
         internal static IPAddress IPv4Gateway(NetworkInterface adapter) {
             foreach (GatewayIPAddressInformation gateway in adapter.GetIPProperties().GatewayAddresses) {
                 IPAddress address = gateway.Address;
