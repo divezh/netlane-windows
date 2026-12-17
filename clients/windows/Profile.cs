@@ -131,7 +131,13 @@ namespace Netlane {
 
         // Whether the tunnel takes IPv6: always for «everything through VPN», where it keeps IPv6 from
         // leaving past the VPN; for a selective session only when the computer has IPv6 of its own.
-        internal bool TunnelsIPv6(bool directIPv6) { return directIPv6 || Routing == null || Routing.Mode != "selective"; }
+        internal bool TunnelsIPv6(bool directIPv6) { return directIPv6 || !Selective; }
+        internal bool Selective { get { return Routing != null && Routing.Mode == "selective"; } }
+
+        // Kill Switch blocks everything that does not leave through the tunnel. A selective session sends most
+        // traffic directly by design, so there it cut the internet off while connected; it applies only to
+        // «everything through VPN», and never beside another VPN (it would cut that one off) or over SOCKS5.
+        internal bool AppliesKillSwitch(int socksPort, Coexistence coexist) { return socksPort == 0 && KillSwitch && !Selective && (coexist == null || !coexist.Active); }
 
         public string EngineConfig(int socksPort) { return EngineConfig(socksPort, null); }
         public string EngineConfig(int socksPort, Coexistence coexist) { return EngineConfig(socksPort, coexist, null); }
@@ -168,7 +174,7 @@ namespace Netlane {
             // With DNS servers set (by the user or the panel) the patched engine sends every query to them through the
             // VPN; otherwise names outside the rule set, applications' lookups included, go to the home resolver.
             string dnsEverywhere = DnsServers.Count > 0 && EngineSpec.SupportsApplications ? "dns_all_through_vpn = true\n" : "";
-            bool killSwitch = socksPort == 0 && KillSwitch && !coexist.Active;
+            bool killSwitch = AppliesKillSwitch(socksPort, coexist);
             return "loglevel = \"info\"\nkillswitch_enabled = " + (killSwitch ? "true" : "false") + "\n" + dnsEverywhere + routing.EngineConfig(false) + endpoint + listener
                 + String.Concat(routes.Via.Select(v => v.ViaTable()));
         }

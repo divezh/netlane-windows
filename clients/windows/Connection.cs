@@ -130,6 +130,11 @@ namespace Netlane {
         }
     }
     internal static class Native {
+        [DllImport("user32.dll")] internal static extern IntPtr GetThreadDpiAwarenessContext();
+        [DllImport("user32.dll")] internal static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] internal static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
+        [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")] internal static extern uint GetDpiForSystem();
         [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
         [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
         [DllImport("iphlpapi.dll")] internal static extern int GetBestInterface(uint destination, out uint bestIndex);
@@ -243,6 +248,8 @@ namespace Netlane {
                             if (request.Profile.KillSwitch) EngineLog.Write("coexist: Kill Switch is off for this session, it would block " + coexist.Names);
                             send("OTHER_VPN:" + (coexist.Names.Length > 120 ? coexist.Names.Substring(0, 120) : coexist.Names) + (request.Profile.KillSwitch ? ":killswitch" : ""));
                         }
+                        if (request.SocksPort == 0 && request.Profile.KillSwitch && request.Profile.Selective && !coexist.Active)
+                            EngineLog.Write("killswitch: off for the selective session; it would block the direct traffic");
                         // Panel server routes: one more engine per route server, a SOCKS5 proxy on the loopback
                         // that the main engine hands those sites and programs to. Their endpoints stay out of
                         // the main tunnel, or their tunnels would run inside it.

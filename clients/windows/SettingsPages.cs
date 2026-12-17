@@ -16,7 +16,7 @@ namespace Netlane {
             List<Control> stack = new List<Control>();
             Label heading = Heading(embedded ? "Настройки" : "Подключение"); heading.Height = 34; stack.Add(heading);
             stack.Add(Group("ЗАЩИТА"));
-            stack.Add(Toggle("Kill Switch", "Блокировать интернет, если VPN оборвался. Обычная сеть вернётся после «Отключиться».", s => s.KillSwitch, (s, v) => s.KillSwitch = v));
+            stack.Add(Toggle("Kill Switch", "Блокировать интернет, если VPN оборвался. Обычная сеть вернётся после «Отключиться». Действует, когда весь трафик идёт через VPN; с набором «Только список через VPN» не включается.", s => s.KillSwitch, (s, v) => s.KillSwitch = v));
             stack.Add(Toggle("Anti-DPI", "Дополнительные меры против распознавания VPN. Включайте при обрывах и блокировках.", s => s.AntiDpi, (s, v) => s.AntiDpi = v));
             Label applies = Hint("Kill Switch и Anti-DPI применяются при следующем подключении."); applies.Height = 26; stack.Add(applies);
             stack.Add(Group("РЕЖИМ"));
