@@ -25,7 +25,7 @@ namespace Netlane {
             request.KeepAlive = false;
             request.ConnectionGroupName = "public-ip-" + Guid.NewGuid().ToString("N");
             Task<WebResponse> pending = request.GetResponseAsync();
-            if (await Task.WhenAny(pending, Task.Delay(9000)) != pending) { request.Abort(); throw new TimeoutException("Проверка IP не ответила."); }
+            if (await Task.WhenAny(pending, Task.Delay(9000)) != pending) { Latency.Observe(pending); request.Abort(); throw new TimeoutException("Проверка IP не ответила."); }
             using (WebResponse response = await pending)
             using (StreamReader reader = new StreamReader(response.GetResponseStream()))
                 return Parse(await reader.ReadToEndAsync());

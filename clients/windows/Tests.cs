@@ -1284,6 +1284,13 @@ namespace Netlane {
                 Check(RouteException.IsGlobalIPv6(IPAddress.Parse("2a02:2168:1:2::5"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("fe80::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("fd7a:115c:a1e0::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("2001:0:4136:e378::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("::1"))&&!RouteException.IsGlobalIPv6(IPAddress.Parse("192.0.2.1")),"Global IPv6: 2000::/3 without Teredo, link-local, ULA or IPv4.");
                 Check(RouteException.DirectIPv6(new[]{IPAddress.Parse("fe80::1")},new[]{IPAddress.Parse("fe80::5"),IPAddress.Parse("2a02:2168:1:2::5")}),"Gateway and global address: direct IPv6.");
                 Check(!RouteException.DirectIPv6(noAddress,new[]{IPAddress.Parse("2a02:2168:1:2::5")})&&!RouteException.DirectIPv6(new[]{IPAddress.Parse("fe80::1")},new[]{IPAddress.Parse("fe80::5"),IPAddress.Parse("fd7a:115c:a1e0::1")})&&!RouteException.DirectIPv6(new[]{IPAddress.Parse("192.168.10.1")},new[]{IPAddress.Parse("2a02:2168:1:2::5")}),"No IPv6 gateway or only link-local/ULA addresses: no direct IPv6.");
+                // Kill Switch blocks what leaves outside the tunnel: never in a selective session, where most traffic is direct.
+                Check(selective.EngineConfig(0).Contains("killswitch_enabled = false")&&!selective.AppliesKillSwitch(0,null),"A selective session does not apply Kill Switch.");
+                Check(profile.KillSwitch&&profile.EngineConfig(0).Contains("killswitch_enabled = true")&&profile.AppliesKillSwitch(0,null)&&!profile.AppliesKillSwitch(18090,null),"Everything through VPN keeps Kill Switch; SOCKS5 sessions never apply it.");
+                // Owner-drawn spacing follows the window's DPI, not the Graphics DPI of the sign-in.
+                int savedDpi=Theme.WindowDpi;
+                try{using(Bitmap probe=new Bitmap(4,4))using(Graphics g=Graphics.FromImage(probe)){Theme.WindowDpi=192;Check(Math.Abs(Theme.Px(g,10)-20f)<0.01f,"Px follows the window DPI: "+Theme.Px(g,10));Theme.WindowDpi=0;Check(Math.Abs(Theme.Px(g,10)-10f*g.DpiX/96f)<0.01f,"Px falls back to the Graphics DPI before a window exists.");}}
+                finally{Theme.WindowDpi=savedDpi;}
                 config=profile.EngineConfig(18090);Check(config.Contains("127.0.0.1:18090")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"SOCKS test modifies system routing.");
                 string dir=Path.Combine(Path.GetTempPath(),"Netlane-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
                 try {

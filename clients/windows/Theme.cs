@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Windows.Forms;
 
 namespace Netlane {
     internal enum ConnectionView { NoProfile, Idle, Connecting, Connected, Reconnecting, KillSwitch, Error, Disconnecting }
@@ -70,7 +71,27 @@ namespace Netlane {
             }
         }
 
+        // The main window's DPI (its DeviceDpi), set when the window is created and when Windows changes its
+        // scale. In a per-monitor process Graphics.DpiX may still report the DPI of the sign-in, so owner-drawn
+        // spacing went by one scale while the fonts and the layout went by another and labels were cut.
+        internal static int WindowDpi;
+
         // Logical pixels at 96 DPI to device pixels for owner-drawn controls.
-        internal static float Px(Graphics graphics, float logical) { return logical * graphics.DpiX / 96f; }
+        internal static float Px(Graphics graphics, float logical) { return logical * (WindowDpi > 0 ? WindowDpi : graphics.DpiX) / 96f; }
+
+        // One journal line on the scales in play: the window's, WinForms', GDI+'s and the system's, with the
+        // thread's awareness. A mismatch among them is what cuts labels; the line shows it without a photo.
+        internal static string DpiReport(Control window, Graphics graphics) {
+            string awareness = "unknown";
+            uint windowDpi = 0, systemDpi = 0;
+            try {
+                IntPtr context = Native.GetThreadDpiAwarenessContext();
+                if (Native.AreDpiAwarenessContextsEqual(context, new IntPtr(-4))) awareness = "per-monitor v2";
+                else switch (Native.GetAwarenessFromDpiAwarenessContext(context)) { case 0: awareness = "unaware"; break; case 1: awareness = "system"; break; case 2: awareness = "per-monitor v1"; break; }
+                windowDpi = window.IsHandleCreated ? Native.GetDpiForWindow(window.Handle) : 0;
+                systemDpi = Native.GetDpiForSystem();
+            } catch (EntryPointNotFoundException) { awareness = "before Windows 10 1607"; }
+            return "window " + windowDpi + ", control " + window.DeviceDpi + ", graphics " + (graphics == null ? 0 : (int)graphics.DpiX) + ", system " + systemDpi + ", " + awareness;
+        }
     }
 }
