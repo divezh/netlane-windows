@@ -6,17 +6,19 @@ using System.Threading;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.9.23.0")]
-[assembly: AssemblyFileVersion("0.9.23.0")]
+[assembly: AssemblyVersion("0.9.24.0")]
+[assembly: AssemblyFileVersion("0.9.24.0")]
 [assembly: AssemblyProduct("Netlane Connect")]
-// csc.exe adds no TargetFramework of its own, and without it .NET Framework runs the app with the defaults of
-// 4.0: WinForms then keeps its per-monitor DPI support off (Control.DeviceDpi stayed 96 on a 200 % screen
-// while text was drawn at 192, so labels were cut), whatever app.config and the manifest say.
+// csc.exe adds no TargetFramework of its own, and without it .NET Framework runs the app with the defaults of 4.0.
+// High DPI: the client lays out in 96-DPI units and is DPI-unaware with GDI scaling (app.manifest): Windows draws
+// its text and shapes at the screen's scale over a layout that stays in proportion. Per-monitor awareness was
+// tried in 0.9.22–0.9.23: WinForms scales a form once, when AutoScaleMode is set, so controls added later in
+// the constructor and every page built on demand kept 96-DPI sizes under 192-DPI text.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace Netlane {
     internal static class Program {
-        internal const string Version = "0.9.23";
+        internal const string Version = "0.9.24";
         internal const string ProductName = "Netlane Connect";
         internal static bool Rendering;
         // Autostart runs «Netlane.exe --tray»: a normal start with the window hidden in the tray.
