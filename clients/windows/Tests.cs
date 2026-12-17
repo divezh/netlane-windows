@@ -1291,6 +1291,9 @@ namespace Netlane {
                 int savedDpi=Theme.WindowDpi;
                 try{using(Bitmap probe=new Bitmap(4,4))using(Graphics g=Graphics.FromImage(probe)){Theme.WindowDpi=192;Check(Math.Abs(Theme.Px(g,10)-20f)<0.01f,"Px follows the window DPI: "+Theme.Px(g,10));Theme.WindowDpi=0;Check(Math.Abs(Theme.Px(g,10)-10f*g.DpiX/96f)<0.01f,"Px falls back to the Graphics DPI before a window exists.");}}
                 finally{Theme.WindowDpi=savedDpi;}
+                // Without a TargetFramework .NET Framework keeps WinForms' per-monitor DPI support off.
+                object[] framework=typeof(Program).Assembly.GetCustomAttributes(typeof(System.Runtime.Versioning.TargetFrameworkAttribute),false);
+                Check(framework.Length==1&&((System.Runtime.Versioning.TargetFrameworkAttribute)framework[0]).FrameworkName==".NETFramework,Version=v4.8","The client declares .NET Framework 4.8.");
                 config=profile.EngineConfig(18090);Check(config.Contains("127.0.0.1:18090")&&!config.Contains("[listener.tun]")&&config.Contains("killswitch_enabled = false"),"SOCKS test modifies system routing.");
                 string dir=Path.Combine(Path.GetTempPath(),"Netlane-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
                 try {
