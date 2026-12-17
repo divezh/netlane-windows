@@ -65,9 +65,9 @@ namespace Netlane {
         }
     }
 
-    // Built with csc.exe directly, the assembly carries no TargetFramework, so .NET Framework offers only
-    // TLS 1.0 by default. GitHub and most subscription servers accept TLS 1.2+ only. Every HTTPS request
-    // goes through this before it is made, whatever runs first: the update check or a subscription.
+    // GitHub and most subscription servers accept TLS 1.2+ only. The assembly now declares .NET Framework 4.8
+    // (Program.cs), whose default is the system's choice; TLS 1.2 and 1.3 are still asked for explicitly, so a
+    // machine with old defaults keeps working. Every HTTPS request goes through this before it is made.
     internal static class Tls {
         internal static void Enable() {
             try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }

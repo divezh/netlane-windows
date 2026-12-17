@@ -71,7 +71,7 @@ namespace Netlane {
             }
         }
 
-        // The main window's DPI (its DeviceDpi), set when the window is created and when Windows changes its
+        // The main window's DPI (GetDpiForWindow), set when the window is created and when Windows changes its
         // scale. In a per-monitor process Graphics.DpiX may still report the DPI of the sign-in, so owner-drawn
         // spacing went by one scale while the fonts and the layout went by another and labels were cut.
         internal static int WindowDpi;

@@ -6,13 +6,17 @@ using System.Threading;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.9.22.0")]
-[assembly: AssemblyFileVersion("0.9.22.0")]
+[assembly: AssemblyVersion("0.9.23.0")]
+[assembly: AssemblyFileVersion("0.9.23.0")]
 [assembly: AssemblyProduct("Netlane Connect")]
+// csc.exe adds no TargetFramework of its own, and without it .NET Framework runs the app with the defaults of
+// 4.0: WinForms then keeps its per-monitor DPI support off (Control.DeviceDpi stayed 96 on a 200 % screen
+// while text was drawn at 192, so labels were cut), whatever app.config and the manifest say.
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace Netlane {
     internal static class Program {
-        internal const string Version = "0.9.22";
+        internal const string Version = "0.9.23";
         internal const string ProductName = "Netlane Connect";
         internal static bool Rendering;
         // Autostart runs «Netlane.exe --tray»: a normal start with the window hidden in the tray.

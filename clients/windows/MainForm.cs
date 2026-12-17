@@ -1552,6 +1552,9 @@ namespace Netlane {
                 return null;
             } catch (Exception) { return null; }
         }
+        // The DPI Windows gives this window, which text is drawn at; WinForms' DeviceDpi when it cannot be read.
+        int WindowDpiNow() { try { uint dpi = Native.GetDpiForWindow(Handle); if (dpi >= 96) return (int)dpi; } catch (EntryPointNotFoundException) { } return DeviceDpi; }
+
         void LogDpi(string when) { try { using (Graphics g = CreateGraphics()) EngineLog.Write("dpi: " + when + ": " + Theme.DpiReport(this, g)); } catch (Exception error) { EngineLog.Write("dpi: " + when + ": " + error.Message); } }
 
         // Windows moved the window to another scale (another monitor, a dock, RDP, a new scale in Settings).
@@ -1560,12 +1563,12 @@ namespace Netlane {
         protected override void WndProc(ref Message message) {
             base.WndProc(ref message);
             if (message.Msg == 0x02E0 && IsHandleCreated) {
-                Theme.WindowDpi = DeviceDpi; LogDpi("changed");
+                Theme.WindowDpi = WindowDpiNow(); LogDpi("changed");
                 BeginInvoke((MethodInvoker)delegate { FitStation(); Invalidate(true); });
             }
         }
 
-        protected override void OnHandleCreated(EventArgs args) { base.OnHandleCreated(args); EngineLog.Write("startup: handle created in " + startupClock.ElapsedMilliseconds + " ms"); Theme.WindowDpi = DeviceDpi; LogDpi("startup"); int dark = 1; try { Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); } catch (DllNotFoundException) {} QueueStartup(); }
+        protected override void OnHandleCreated(EventArgs args) { base.OnHandleCreated(args); EngineLog.Write("startup: handle created in " + startupClock.ElapsedMilliseconds + " ms"); Theme.WindowDpi = WindowDpiNow(); LogDpi("startup"); int dark = 1; try { Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); } catch (DllNotFoundException) {} QueueStartup(); }
         // The cross hides the window when «Закрытие окна сворачивает в трей» is on; otherwise, and on shutdown, the app exits.
         internal static CloseAction CloseDecision(bool closeToTray, CloseReason reason) { return closeToTray && reason == CloseReason.UserClosing ? CloseAction.Hide : CloseAction.Exit; }
         async void Restore() {
