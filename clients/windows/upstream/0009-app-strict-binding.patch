@@ -1,0 +1,833 @@
+diff --git a/trusttunnel/CMakeLists.txt b/trusttunnel/CMakeLists.txt
+index 6f48728..6620843 100644
+--- a/trusttunnel/CMakeLists.txt
++++ b/trusttunnel/CMakeLists.txt
+@@ -33,6 +33,11 @@ set(SOURCE_FILES
+         src/persistent_ring_buffer.cpp
+         )
+ 
++if (WIN32)
++    # Netlane (0009): applications of `vpn` rules bound to the tunnel with WFP
++    list(APPEND SOURCE_FILES src/app_binding_win.cpp)
++endif ()
++
+ add_library(vpnlibs_trusttunnel EXCLUDE_FROM_ALL ${SOURCE_FILES})
+ target_include_directories(vpnlibs_trusttunnel PUBLIC include)
+ # Generated version.h wins over anything in the source tree.
+@@ -45,7 +50,7 @@ find_package(nlohmann_json REQUIRED)
+ 
+ target_link_libraries(vpnlibs_trusttunnel vpnlibs_core cxxopts::cxxopts)
+ if (WIN32)
+-    target_link_libraries(vpnlibs_trusttunnel iphlpapi)
++    target_link_libraries(vpnlibs_trusttunnel iphlpapi fwpuclnt)
+ endif ()
+ target_link_libraries(vpnlibs_trusttunnel magic_enum::magic_enum)
+ target_link_libraries(vpnlibs_trusttunnel tomlplusplus::tomlplusplus)
+diff --git a/trusttunnel/include/vpn/trusttunnel/application_routes.h b/trusttunnel/include/vpn/trusttunnel/application_routes.h
+index 6637aaf..78b13a8 100644
+--- a/trusttunnel/include/vpn/trusttunnel/application_routes.h
++++ b/trusttunnel/include/vpn/trusttunnel/application_routes.h
+@@ -1,10 +1,12 @@
+ #pragma once
+ 
+ #include <optional>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+ 
++#include "net/system_route.h"
+ #include "vpn/vpn.h"
+ 
+ namespace ag {
+@@ -27,4 +29,21 @@ std::optional<size_t> via_application_target(
+ std::optional<std::string> application_for_connection(
+         const sockaddr *source, const sockaddr *destination, int protocol);
+ 
++// Netlane (0009): applications of `vpn` rules are bound to the tunnel, so their UDP cannot leave through
++// another interface when they pick a source address themselves (WebRTC host candidates).
++bool rules_bind_applications(const std::vector<ApplicationRule> &rules);
++bool application_bound_to_tunnel(const std::vector<ApplicationRule> &rules, std::string_view path);
++// The binding cache keeps every path found for the rules, one per line, so that a known path is bound when the
++// session starts and not only once the process is seen. Lines that are not bound by the rules any more are dropped.
++std::vector<std::string> binding_cache_paths(std::string_view text, const std::vector<ApplicationRule> &rules);
++std::string binding_cache_text(std::span<const std::string> paths);
++// Remote networks a bound application still reaches past the tunnel: loopback, broadcast, IPv6 link-local and
++// multicast, and every excluded route of the session.
++struct BindingExceptions {
++    std::vector<SystemRoute> v4;
++    std::vector<SystemRoute> v6;
++};
++BindingExceptions binding_exceptions(std::span<const std::string> excluded_routes);
++bool routes_tunnel_ipv6(std::span<const std::string> included_routes);
++
+ } // namespace ag
+diff --git a/trusttunnel/include/vpn/trusttunnel/client.h b/trusttunnel/include/vpn/trusttunnel/client.h
+index 8511a7a..9580c1f 100644
+--- a/trusttunnel/include/vpn/trusttunnel/client.h
++++ b/trusttunnel/include/vpn/trusttunnel/client.h
+@@ -21,6 +21,10 @@ static constexpr std::string_view WINTUN_DLL_NAME = "wintun";
+ 
+ namespace ag {
+ 
++#ifdef _WIN32
++class AppBinding;
++#endif
++
+ struct VpnCallbacks {
+     std::function<void(SocketProtectEvent *)> protect_handler;
+     std::function<void(VpnVerifyCertificateEvent *)> verify_handler;
+@@ -122,6 +126,8 @@ private:
+     VpnCallbacks m_callbacks;
+ #ifdef _WIN32
+     HMODULE m_wintun;
++    // Netlane (0009): applications of `vpn` rules bound to the tunnel while it is up
++    std::unique_ptr<AppBinding> m_app_binding;
+ #endif
+ };
+ 
+diff --git a/trusttunnel/include/vpn/trusttunnel/config.h b/trusttunnel/include/vpn/trusttunnel/config.h
+index 4c372b9..31e2efb 100644
+--- a/trusttunnel/include/vpn/trusttunnel/config.h
++++ b/trusttunnel/include/vpn/trusttunnel/config.h
+@@ -58,6 +58,8 @@ struct TrustTunnelConfig {
+         // and DNS servers of other VPNs that the DNS restriction must let through.
+         bool bypass_system_routing = false;
+         std::vector<std::string> dns_allowed;
++        // Netlane (0009): file that remembers the paths of applications bound to the tunnel (Windows).
++        std::string app_binding_cache;
+     };
+ 
+     using Listener = std::variant<SocksListener, TunListener>;
+diff --git a/trusttunnel/src/app_binding_win.cpp b/trusttunnel/src/app_binding_win.cpp
+new file mode 100644
+index 0000000..bfbfdac
+--- /dev/null
++++ b/trusttunnel/src/app_binding_win.cpp
+@@ -0,0 +1,439 @@
++#include "app_binding_win.h"
++
++// clang-format off
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <iphlpapi.h>
++#include <windows.h>
++#include <fwpmu.h>
++#include <tlhelp32.h>
++// clang-format on
++
++#include <algorithm>
++#include <chrono>
++#include <condition_variable>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <mutex>
++#include <optional>
++#include <thread>
++
++#include "common/guid_utils.h"
++#include "common/logger.h"
++
++namespace ag {
++
++static Logger g_log{"APP_BINDING"}; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
++
++// Within the Netlane sublayer the permit for exception networks outweighs the block. A block decided in any
++// sublayer is final, so the permit has to live in this sublayer and not rely on other sublayers.
++static constexpr uint8_t BLOCK_WEIGHT = 1;
++static constexpr uint8_t PERMIT_WEIGHT = 10;
++static constexpr uint16_t SUBLAYER_WEIGHT = 0x100;
++static constexpr auto SCAN_PERIOD = std::chrono::seconds(1);
++
++static std::optional<std::wstring> wide(std::string_view text) {
++    if (text.empty()) {
++        return std::wstring{};
++    }
++    int size =
++            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
++    if (size <= 0) {
++        return std::nullopt;
++    }
++    std::wstring result(size, L'\0');
++    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), size);
++    return result;
++}
++
++static std::optional<std::string> narrow(std::wstring_view text) {
++    if (text.empty()) {
++        return std::string{};
++    }
++    int size = WideCharToMultiByte(
++            CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
++    if (size <= 0) {
++        return std::nullopt;
++    }
++    std::string result(size, '\0');
++    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), size,
++            nullptr, nullptr);
++    return result;
++}
++
++static std::string_view file_name(std::string_view path) {
++    size_t slash = path.find_last_of("\\/");
++    return slash == std::string_view::npos ? path : path.substr(slash + 1);
++}
++
++/** The interface that holds the tunnel's IPv4 address; by alias when the address is not found. */
++static std::optional<uint64_t> tunnel_luid(const std::string &address, const std::string &alias) {
++    auto route = SystemRoute::parse(address, 0, 0);
++    if (route && route->size == 4) {
++        MIB_UNICASTIPADDRESS_TABLE *table = nullptr;
++        if (GetUnicastIpAddressTable(AF_INET, &table) == NO_ERROR) {
++            std::optional<uint64_t> found;
++            for (ULONG i = 0; i < table->NumEntries && !found; ++i) {
++                const auto &row = table->Table[i];
++                if (std::memcmp(&row.Address.Ipv4.sin_addr, route->prefix.data(), 4) == 0) {
++                    found = row.InterfaceLuid.Value;
++                }
++            }
++            FreeMibTable(table);
++            if (found) {
++                return found;
++            }
++        }
++    }
++    auto name = wide(alias);
++    NET_LUID luid{};
++    if (name && !name->empty() && ConvertInterfaceAliasToLuid(name->c_str(), &luid) == NO_ERROR) {
++        return luid.Value;
++    }
++    return std::nullopt;
++}
++
++static FWP_V4_ADDR_AND_MASK v4_range(const SystemRoute &route) {
++    uint32_t addr = (uint32_t(route.prefix[0]) << 24) | (uint32_t(route.prefix[1]) << 16)
++            | (uint32_t(route.prefix[2]) << 8) | uint32_t(route.prefix[3]);
++    uint32_t mask = route.prefix_len == 0 ? 0 : 0xFFFFFFFFu << (32 - route.prefix_len);
++    return {.addr = addr & mask, .mask = mask};
++}
++
++static FWP_V6_ADDR_AND_MASK v6_range(const SystemRoute &route) {
++    FWP_V6_ADDR_AND_MASK value{};
++    std::memcpy(value.addr, route.prefix.data(), 16);
++    value.prefixLength = route.prefix_len;
++    return value;
++}
++
++struct AppBinding::Impl {
++    Settings settings;
++    BindingExceptions exceptions;
++    UINT64 luid = 0;
++    HANDLE engine = nullptr;
++    GUID provider_key{};
++    GUID sublayer_key{};
++    std::vector<std::string> bound;   ///< paths with filters
++    std::vector<std::string> skipped; ///< paths that failed, not retried in this session
++    std::vector<std::string> cache;   ///< paths remembered in `settings.cache_path`
++    std::mutex mutex;
++    std::condition_variable wake;
++    bool stop = false;
++    std::thread scanner;
++
++    ~Impl() {
++        {
++            std::scoped_lock lock(mutex);
++            stop = true;
++        }
++        wake.notify_all();
++        if (scanner.joinable()) {
++            scanner.join();
++        }
++        if (engine != nullptr) {
++            // The session is dynamic: closing it removes the provider, the sublayer and every filter.
++            FwpmEngineClose0(engine);
++        }
++    }
++
++    bool open() {
++        FWPM_SESSION0 session{};
++        std::wstring session_name = L"Netlane application binding";
++        session.displayData.name = session_name.data();
++        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
++        session.txnWaitTimeoutInMSec = INFINITE;
++        if (DWORD error = FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine);
++                error != ERROR_SUCCESS) {
++            engine = nullptr;
++            errlog(g_log, "FwpmEngineOpen0 failed with code {:#x}", error);
++            return false;
++        }
++        provider_key = random_guid();
++        sublayer_key = random_guid();
++        std::wstring provider_name = L"Netlane application binding";
++        FWPM_PROVIDER0 provider{};
++        provider.providerKey = provider_key;
++        provider.displayData.name = provider_name.data();
++        std::wstring sublayer_name = L"Netlane application binding";
++        FWPM_SUBLAYER0 sublayer{};
++        sublayer.subLayerKey = sublayer_key;
++        sublayer.displayData.name = sublayer_name.data();
++        sublayer.providerKey = &provider_key;
++        sublayer.weight = SUBLAYER_WEIGHT;
++        return transaction([&]() -> DWORD {
++            if (DWORD error = FwpmProviderAdd0(engine, &provider, nullptr); error != ERROR_SUCCESS) {
++                errlog(g_log, "FwpmProviderAdd0 failed with code {:#x}", error);
++                return error;
++            }
++            if (DWORD error = FwpmSubLayerAdd0(engine, &sublayer, nullptr); error != ERROR_SUCCESS) {
++                errlog(g_log, "FwpmSubLayerAdd0 failed with code {:#x}", error);
++                return error;
++            }
++            return ERROR_SUCCESS;
++        });
++    }
++
++    template <typename Func>
++    bool transaction(Func &&func) {
++        if (DWORD error = FwpmTransactionBegin0(engine, 0); error != ERROR_SUCCESS) {
++            errlog(g_log, "FwpmTransactionBegin0 failed with code {:#x}", error);
++            return false;
++        }
++        if (std::forward<Func>(func)() != ERROR_SUCCESS) {
++            FwpmTransactionAbort0(engine);
++            return false;
++        }
++        if (DWORD error = FwpmTransactionCommit0(engine); error != ERROR_SUCCESS) {
++            errlog(g_log, "FwpmTransactionCommit0 failed with code {:#x}", error);
++            return false;
++        }
++        return true;
++    }
++
++    static bool contains(const std::vector<std::string> &paths, std::string_view path) {
++        return std::ranges::any_of(paths, [&](const std::string &old) {
++            return application_paths_equal(old, path);
++        });
++    }
++
++    /** Four filters for one application: a permit and a block for each address family. */
++    DWORD add_filters(FWP_BYTE_BLOB *app_id, const std::wstring &name) {
++        FWPM_FILTER_CONDITION0 app{};
++        app.fieldKey = FWPM_CONDITION_ALE_APP_ID;
++        app.matchType = FWP_MATCH_EQUAL;
++        app.conditionValue.type = FWP_BYTE_BLOB_TYPE;
++        app.conditionValue.byteBlob = app_id;
++
++        FWPM_FILTER_CONDITION0 udp{};
++        udp.fieldKey = FWPM_CONDITION_IP_PROTOCOL;
++        udp.matchType = FWP_MATCH_EQUAL;
++        udp.conditionValue.type = FWP_UINT8;
++        udp.conditionValue.uint8 = IPPROTO_UDP;
++
++        FWPM_FILTER_CONDITION0 off_tunnel{};
++        off_tunnel.fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
++        off_tunnel.matchType = FWP_MATCH_NOT_EQUAL;
++        off_tunnel.conditionValue.type = FWP_UINT64;
++        off_tunnel.conditionValue.uint64 = &luid;
++
++        // Conditions on the same field are ORed, on different fields ANDed.
++        std::vector<FWP_V4_ADDR_AND_MASK> v4;
++        v4.reserve(exceptions.v4.size());
++        std::vector<FWP_V6_ADDR_AND_MASK> v6;
++        v6.reserve(exceptions.v6.size());
++        std::vector<FWPM_FILTER_CONDITION0> permit4{app, udp};
++        for (const SystemRoute &route : exceptions.v4) {
++            FWPM_FILTER_CONDITION0 remote{};
++            remote.fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
++            remote.matchType = FWP_MATCH_EQUAL;
++            remote.conditionValue.type = FWP_V4_ADDR_MASK;
++            remote.conditionValue.v4AddrMask = &v4.emplace_back(v4_range(route));
++            permit4.push_back(remote);
++        }
++        std::vector<FWPM_FILTER_CONDITION0> permit6{app, udp};
++        for (const SystemRoute &route : exceptions.v6) {
++            FWPM_FILTER_CONDITION0 remote{};
++            remote.fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
++            remote.matchType = FWP_MATCH_EQUAL;
++            remote.conditionValue.type = FWP_V6_ADDR_MASK;
++            remote.conditionValue.v6AddrMask = &v6.emplace_back(v6_range(route));
++            permit6.push_back(remote);
++        }
++        std::vector<FWPM_FILTER_CONDITION0> block4{app, udp, off_tunnel};
++        std::vector<FWPM_FILTER_CONDITION0> block6{app, udp};
++        if (settings.ipv6_tunneled) {
++            block6.push_back(off_tunnel);
++        }
++
++        struct Entry {
++            const GUID &layer;
++            std::vector<FWPM_FILTER_CONDITION0> &conditions;
++            FWP_ACTION_TYPE action;
++            uint8_t weight;
++        };
++        Entry entries[] = {
++                {FWPM_LAYER_ALE_AUTH_CONNECT_V4, permit4, FWP_ACTION_PERMIT, PERMIT_WEIGHT},
++                {FWPM_LAYER_ALE_AUTH_CONNECT_V4, block4, FWP_ACTION_BLOCK, BLOCK_WEIGHT},
++                {FWPM_LAYER_ALE_AUTH_CONNECT_V6, permit6, FWP_ACTION_PERMIT, PERMIT_WEIGHT},
++                {FWPM_LAYER_ALE_AUTH_CONNECT_V6, block6, FWP_ACTION_BLOCK, BLOCK_WEIGHT},
++        };
++        for (Entry &entry : entries) {
++            FWPM_FILTER0 filter{};
++            filter.displayData.name = const_cast<wchar_t *>(name.c_str());
++            filter.providerKey = &provider_key;
++            filter.layerKey = entry.layer;
++            filter.subLayerKey = sublayer_key;
++            filter.weight.type = FWP_UINT8;
++            filter.weight.uint8 = entry.weight;
++            filter.numFilterConditions = static_cast<UINT32>(entry.conditions.size());
++            filter.filterCondition = entry.conditions.data();
++            filter.action.type = entry.action;
++            if (DWORD error = FwpmFilterAdd0(engine, &filter, nullptr, nullptr); error != ERROR_SUCCESS) {
++                errlog(g_log, "FwpmFilterAdd0 failed with code {:#x}", error);
++                return error;
++            }
++        }
++        return ERROR_SUCCESS;
++    }
++
++    /** Filters for `path` once; true when the path is bound (now or before). */
++    bool bind(const std::string &path) {
++        if (contains(bound, path)) {
++            return true;
++        }
++        if (contains(skipped, path)) {
++            return false;
++        }
++        auto wide_path = wide(path);
++        FWP_BYTE_BLOB *app_id = nullptr;
++        DWORD error = wide_path ? FwpmGetAppIdFromFileName0(wide_path->c_str(), &app_id) : ERROR_INVALID_NAME;
++        if (error != ERROR_SUCCESS) {
++            // A remembered path of an application that has been removed or updated into another folder.
++            dbglog(g_log, "No WFP application ID for {} (code {:#x})", path, error);
++            skipped.push_back(path);
++            return false;
++        }
++        std::wstring name = L"Netlane binds " + *wide_path + L" to the tunnel";
++        bool ok = transaction([&] {
++            return add_filters(app_id, name);
++        });
++        FwpmFreeMemory0(reinterpret_cast<void **>(&app_id));
++        if (!ok) {
++            skipped.push_back(path);
++            return false;
++        }
++        bound.push_back(path);
++        infolog(g_log, "Bound to the tunnel: {}", path);
++        return true;
++    }
++
++    void remember(const std::string &path) {
++        if (settings.cache_path.empty() || contains(cache, path)) {
++            return;
++        }
++        cache.push_back(path);
++        auto target = wide(settings.cache_path);
++        if (!target) {
++            return;
++        }
++        std::wstring temporary = *target + L".tmp";
++        {
++            std::ofstream file(std::filesystem::path(temporary), std::ios::binary | std::ios::trunc);
++            file << binding_cache_text(cache);
++            if (!file.good()) {
++                warnlog(g_log, "Failed to write the binding cache {}", settings.cache_path);
++                return;
++            }
++        }
++        if (!MoveFileExW(temporary.c_str(), target->c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
++            warnlog(g_log, "Failed to replace the binding cache {}: {:#x}", settings.cache_path, GetLastError());
++        }
++    }
++
++    void load_cache() {
++        if (settings.cache_path.empty()) {
++            return;
++        }
++        auto path = wide(settings.cache_path);
++        if (!path) {
++            return;
++        }
++        std::ifstream file(std::filesystem::path(*path), std::ios::binary);
++        std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
++        cache = binding_cache_paths(text, *settings.rules);
++    }
++
++    /** True when the process name may belong to a rule that binds, so its full path is worth querying. */
++    bool candidate(std::string_view name) const {
++        return std::ranges::any_of(*settings.rules, [&](const ApplicationRule &rule) {
++            return rule.action == VPN_CA_FORCE_REDIRECT
++                    && application_names_equal(rule.by_name ? rule.executable : file_name(rule.executable), name);
++        });
++    }
++
++    void scan() {
++        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
++        if (snapshot == INVALID_HANDLE_VALUE) {
++            return;
++        }
++        PROCESSENTRY32W entry{};
++        entry.dwSize = sizeof(entry);
++        for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
++            auto name = narrow(entry.szExeFile);
++            if (!name || !candidate(*name)) {
++                continue;
++            }
++            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
++            if (process == nullptr) {
++                continue;
++            }
++            wchar_t image[4096]{};
++            DWORD size = static_cast<DWORD>(std::size(image));
++            BOOL queried = QueryFullProcessImageNameW(process, 0, image, &size);
++            CloseHandle(process);
++            auto path = queried ? narrow(std::wstring_view(image, size)) : std::nullopt;
++            if (path && application_bound_to_tunnel(*settings.rules, *path) && bind(*path)) {
++                remember(*path);
++            }
++        }
++        CloseHandle(snapshot);
++    }
++
++    void run() {
++        std::unique_lock lock(mutex);
++        while (!wake.wait_for(lock, SCAN_PERIOD, [this] {
++            return stop;
++        })) {
++            lock.unlock();
++            scan();
++            lock.lock();
++        }
++    }
++};
++
++AppBinding::AppBinding(std::unique_ptr<Impl> impl)
++        : m_impl(std::move(impl)) {
++}
++
++AppBinding::~AppBinding() = default;
++
++std::unique_ptr<AppBinding> AppBinding::start(Settings settings) {
++    if (settings.rules == nullptr || !rules_bind_applications(*settings.rules)) {
++        return nullptr;
++    }
++    auto luid = tunnel_luid(settings.tunnel_address, settings.interface_name);
++    if (!luid) {
++        errlog(g_log, "Tunnel interface not found ({}, {}); applications are not bound", settings.tunnel_address,
++                settings.interface_name);
++        return nullptr;
++    }
++    auto impl = std::make_unique<Impl>();
++    impl->exceptions = binding_exceptions(settings.excluded_routes);
++    impl->settings = std::move(settings);
++    impl->luid = *luid;
++    if (!impl->open()) {
++        errlog(g_log, "WFP is not available; applications are not bound");
++        return nullptr;
++    }
++    impl->load_cache();
++    std::vector<std::string> remembered = impl->cache;
++    for (const std::string &path : remembered) {
++        impl->bind(path);
++    }
++    impl->scan();
++    size_t rules = std::ranges::count_if(*impl->settings.rules, [](const ApplicationRule &rule) {
++        return rule.action == VPN_CA_FORCE_REDIRECT;
++    });
++    infolog(g_log, "Applications bound to the tunnel: {} path(s) for {} rule(s), IPv6 {}", impl->bound.size(), rules,
++            impl->settings.ipv6_tunneled ? "through the tunnel" : "blocked");
++    Impl *raw = impl.get();
++    impl->scanner = std::thread([raw] {
++        raw->run();
++    });
++    return std::unique_ptr<AppBinding>(new AppBinding(std::move(impl)));
++}
++
++} // namespace ag
+diff --git a/trusttunnel/src/app_binding_win.h b/trusttunnel/src/app_binding_win.h
+new file mode 100644
+index 0000000..6feee0f
+--- /dev/null
++++ b/trusttunnel/src/app_binding_win.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "vpn/trusttunnel/application_routes.h"
++
++namespace ag {
++
++/**
++ * Netlane (0009): binds applications of `vpn` rules to the tunnel with WFP.
++ *
++ * WebRTC sends UDP from an explicit source address of every interface (host candidates). Under the strong host
++ * model of Windows such a packet leaves through the interface that owns the address and never reaches the tunnel,
++ * so routing by application does not see it. While an instance lives, outbound UDP of every bound application is
++ * blocked unless it goes through the tunnel interface or to an exception network (loopback, broadcast, excluded
++ * routes). Without tunneled IPv6 all of its IPv6 UDP is blocked but for link-local and multicast.
++ *
++ * The filters belong to a dynamic WFP session: they go away with the instance and with the process (fail-open).
++ */
++class AppBinding {
++public:
++    struct Settings {
++        std::shared_ptr<const std::vector<ApplicationRule>> rules;
++        std::string tunnel_address; ///< IPv4 address of the tunnel interface, "a.b.c.d" or "a.b.c.d/n"
++        std::string interface_name; ///< used when no interface has `tunnel_address`
++        std::vector<std::string> excluded_routes;
++        bool ipv6_tunneled = false;
++        std::string cache_path; ///< empty: paths are not remembered between sessions
++    };
++
++    /** Nothing when no rule binds applications or WFP is not available (logged; the session goes on unbound). */
++    static std::unique_ptr<AppBinding> start(Settings settings);
++
++    ~AppBinding();
++
++    AppBinding(const AppBinding &) = delete;
++    AppBinding &operator=(const AppBinding &) = delete;
++    AppBinding(AppBinding &&) = delete;
++    AppBinding &operator=(AppBinding &&) = delete;
++
++private:
++    struct Impl;
++    explicit AppBinding(std::unique_ptr<Impl> impl);
++    std::unique_ptr<Impl> m_impl;
++};
++
++} // namespace ag
+diff --git a/trusttunnel/src/application_routes.cpp b/trusttunnel/src/application_routes.cpp
+index 244a6e6..bfad287 100644
+--- a/trusttunnel/src/application_routes.cpp
++++ b/trusttunnel/src/application_routes.cpp
+@@ -253,3 +253,68 @@ std::optional<std::string> application_for_connection(
+ }
+ 
+ } // namespace ag
++
++namespace ag {
++
++bool rules_bind_applications(const std::vector<ApplicationRule> &rules) {
++    return std::ranges::any_of(rules, [](const ApplicationRule &rule) {
++        return rule.action == VPN_CA_FORCE_REDIRECT;
++    });
++}
++
++bool application_bound_to_tunnel(const std::vector<ApplicationRule> &rules, std::string_view path) {
++    return valid_application_path(path) && application_route(rules, std::string(path)) == VPN_CA_FORCE_REDIRECT;
++}
++
++std::vector<std::string> binding_cache_paths(std::string_view text, const std::vector<ApplicationRule> &rules) {
++    std::vector<std::string> paths;
++    while (!text.empty()) {
++        size_t end = text.find('\n');
++        std::string_view line = text.substr(0, end);
++        text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
++        if (line.ends_with('\r')) {
++            line.remove_suffix(1);
++        }
++        bool known = std::ranges::any_of(paths, [&](const std::string &old) {
++            return application_paths_equal(old, line);
++        });
++        if (!known && application_bound_to_tunnel(rules, line)) {
++            paths.emplace_back(line);
++        }
++    }
++    return paths;
++}
++
++std::string binding_cache_text(std::span<const std::string> paths) {
++    std::string text;
++    for (const std::string &path : paths) {
++        text += path;
++        text += '\n';
++    }
++    return text;
++}
++
++BindingExceptions binding_exceptions(std::span<const std::string> excluded_routes) {
++    BindingExceptions result;
++    auto add = [&](std::string_view cidr) {
++        if (auto route = SystemRoute::parse(cidr, 0, 0)) {
++            (route->size == 4 ? result.v4 : result.v6).push_back(*route);
++        }
++    };
++    for (std::string_view always : {"127.0.0.0/8", "255.255.255.255/32", "::1/128", "fe80::/10", "ff00::/8"}) {
++        add(always);
++    }
++    for (const std::string &route : excluded_routes) {
++        add(route);
++    }
++    return result;
++}
++
++bool routes_tunnel_ipv6(std::span<const std::string> included_routes) {
++    return std::ranges::any_of(included_routes, [](const std::string &route) {
++        auto parsed = SystemRoute::parse(route, 0, 0);
++        return parsed && parsed->size == 16;
++    });
++}
++
++} // namespace ag
+diff --git a/trusttunnel/src/client.cpp b/trusttunnel/src/client.cpp
+index 57d73ac..6272464 100644
+--- a/trusttunnel/src/client.cpp
++++ b/trusttunnel/src/client.cpp
+@@ -16,6 +16,10 @@
+ #include "vpn/via.h"
+ #include "vpn/vpn.h"
+ 
++#ifdef _WIN32
++#include "app_binding_win.h"
++#endif
++
+ namespace ag {
+ 
+ TrustTunnelClient::TrustTunnelClient(TrustTunnelConfig &&config, VpnCallbacks &&callbacks)
+@@ -62,6 +66,9 @@ int TrustTunnelClient::disconnect() {
+         vpn_close(vpn);
+     }
+ 
++#ifdef _WIN32
++    m_app_binding.reset();
++#endif
+     if (m_tunnel != nullptr) {
+         std::exchange(m_tunnel, nullptr)->deinit();
+     }
+@@ -466,6 +473,17 @@ VpnListener *TrustTunnelClient::make_tun_listener(ListenerSettings listener_sett
+         return nullptr;
+     }
+ 
++#ifdef _WIN32
++    m_app_binding = AppBinding::start({
++            .rules = m_application_rules,
++            .tunnel_address = tunnel_settings.ipv4_address != nullptr ? tunnel_settings.ipv4_address : "",
++            .interface_name = tunnel_settings.device_name != nullptr ? tunnel_settings.device_name : "",
++            .excluded_routes = complete_excluded_routes,
++            .ipv6_tunneled = routes_tunnel_ipv6(config.included_routes),
++            .cache_path = config.app_binding_cache,
++    });
++#endif
++
+     VpnTunListenerConfig listener_config = {
+             .fd = m_tunnel->get_fd(),
+ #ifdef _WIN32
+diff --git a/trusttunnel/src/config.cpp b/trusttunnel/src/config.cpp
+index f4142c9..6bfab88 100644
+--- a/trusttunnel/src/config.cpp
++++ b/trusttunnel/src/config.cpp
+@@ -429,6 +429,12 @@ static std::optional<TrustTunnelConfig::TunListener> parse_tun_listener_config(c
+         }
+     }
+ 
++    tun.app_binding_cache = (*tun_config)["app_binding_cache"].value_or<std::string>("");
++    if (tun.app_binding_cache.size() > 4096 || tun.app_binding_cache.find('\0') != std::string::npos) {
++        errlog(g_logger, "listener.tun: app_binding_cache must be a file path");
++        return std::nullopt;
++    }
++
+     return tun;
+ }
+ 
+diff --git a/trusttunnel/test/test_application_routes.cpp b/trusttunnel/test/test_application_routes.cpp
+index 9ea9a04..e410da9 100644
+--- a/trusttunnel/test/test_application_routes.cpp
++++ b/trusttunnel/test/test_application_routes.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <gtest/gtest.h>
+ 
+ #include "vpn/trusttunnel/application_routes.h"
+@@ -201,3 +202,89 @@ int main(int argc, char **argv) {
+     testing::InitGoogleTest(&argc, argv);
+     return RUN_ALL_TESTS();
+ }
++
++TEST(AppBinding, OnlyVpnRulesBindApplications) {
++    std::vector<ApplicationRule> direct = {{"Browser.exe", true, VPN_CA_FORCE_BYPASS}};
++    EXPECT_FALSE(rules_bind_applications({}));
++    EXPECT_FALSE(rules_bind_applications(direct));
++    std::vector<ApplicationRule> rules = {{"C:\\Apps\\direct.exe", false, VPN_CA_FORCE_BYPASS},
++            {"UIS Operator Workplace.exe", true, VPN_CA_FORCE_REDIRECT},
++            {"C:\\Tools\\softphone.exe", false, VPN_CA_FORCE_REDIRECT}};
++    EXPECT_TRUE(rules_bind_applications(rules));
++    EXPECT_TRUE(application_bound_to_tunnel(rules, "C:\\Users\\a\\AppData\\Local\\UIS\\UIS Operator Workplace.exe"));
++    EXPECT_TRUE(application_bound_to_tunnel(rules, "c:\\tools\\SOFTPHONE.exe"));
++    EXPECT_FALSE(application_bound_to_tunnel(rules, "C:\\Apps\\direct.exe"));
++    EXPECT_FALSE(application_bound_to_tunnel(rules, "C:\\Apps\\other.exe"));
++    // Only full paths can become WFP application IDs.
++    EXPECT_FALSE(application_bound_to_tunnel(rules, "UIS Operator Workplace.exe"));
++}
++
++TEST(AppBinding, FirstMatchingRuleDecides) {
++    std::vector<ApplicationRule> rules = {
++            {"C:\\Apps\\chrome.exe", false, VPN_CA_FORCE_BYPASS}, {"chrome.exe", true, VPN_CA_FORCE_REDIRECT}};
++    EXPECT_FALSE(application_bound_to_tunnel(rules, "C:\\Apps\\chrome.exe"));
++    EXPECT_TRUE(application_bound_to_tunnel(rules, "D:\\Other\\chrome.exe"));
++}
++
++TEST(AppBinding, CacheKeepsBoundPathsOnce) {
++    std::vector<ApplicationRule> rules = {{"UIS Operator Workplace.exe", true, VPN_CA_FORCE_REDIRECT}};
++    std::string text = "C:\\UIS\\app-1.2\\UIS Operator Workplace.exe\r\n"
++                       "c:\\uis\\APP-1.2\\uis operator workplace.exe\n"
++                       "C:\\UIS\\app-1.3\\UIS Operator Workplace.exe\n"
++                       "C:\\Apps\\other.exe\n"
++                       "not a path\n"
++                       "\n"
++                       "C:\\UIS\\app-1.4\\UIS Operator Workplace.exe";
++    auto paths = binding_cache_paths(text, rules);
++    ASSERT_EQ(paths.size(), 3);
++    EXPECT_EQ(paths[0], "C:\\UIS\\app-1.2\\UIS Operator Workplace.exe");
++    EXPECT_EQ(paths[1], "C:\\UIS\\app-1.3\\UIS Operator Workplace.exe");
++    EXPECT_EQ(paths[2], "C:\\UIS\\app-1.4\\UIS Operator Workplace.exe");
++    EXPECT_EQ(binding_cache_paths(binding_cache_text(paths), rules), paths);
++    // A rule that no longer binds the application drops its paths from the cache.
++    EXPECT_TRUE(binding_cache_paths(text, {{"UIS Operator Workplace.exe", true, VPN_CA_FORCE_BYPASS}}).empty());
++}
++
++TEST(AppBinding, ExceptionsCoverLocalTrafficAndExcludedRoutes) {
++    std::vector<std::string> excluded = {
++            "192.168.0.0/16", "100.64.0.0/10", "224.0.0.0/3", "5.23.53.99", "fd00::/8", "not a route"};
++    auto exceptions = binding_exceptions(excluded);
++    auto has = [](const std::vector<SystemRoute> &routes, std::string_view cidr) {
++        auto wanted = SystemRoute::parse(cidr, 0, 0);
++        return wanted && std::ranges::any_of(routes, [&](const SystemRoute &route) {
++            return route.prefix == wanted->prefix && route.prefix_len == wanted->prefix_len;
++        });
++    };
++    for (std::string_view v4 :
++            {"127.0.0.0/8", "255.255.255.255/32", "192.168.0.0/16", "100.64.0.0/10", "224.0.0.0/3", "5.23.53.99/32"}) {
++        EXPECT_TRUE(has(exceptions.v4, v4)) << v4;
++    }
++    for (std::string_view v6 : {"::1/128", "fe80::/10", "ff00::/8", "fd00::/8"}) {
++        EXPECT_TRUE(has(exceptions.v6, v6)) << v6;
++    }
++    EXPECT_EQ(exceptions.v4.size(), 6);
++    EXPECT_EQ(exceptions.v6.size(), 4);
++}
++
++TEST(AppBinding, Ipv6IsTunneledOnlyWithAnIpv6Route) {
++    std::vector<std::string> v4 = {"0.0.0.0/0"};
++    std::vector<std::string> both = {"0.0.0.0/0", "2000::/3"};
++    EXPECT_FALSE(routes_tunnel_ipv6(v4));
++    EXPECT_TRUE(routes_tunnel_ipv6(both));
++}
++
++TEST(AppBinding, CachePathIsReadFromTheTunListener) {
++    std::string tun =
++            BASE.substr(0, BASE.find("[listener.socks]")) + "[listener.tun]\nincluded_routes = ['0.0.0.0/0']\n";
++    auto without = toml::parse(tun);
++    ASSERT_TRUE(without);
++    auto config = TrustTunnelConfig::build_config(without.table());
++    ASSERT_TRUE(config);
++    EXPECT_TRUE(std::get<TrustTunnelConfig::TunListener>(config->listener).app_binding_cache.empty());
++    auto with = toml::parse(tun + "app_binding_cache = 'C:\\ProgramData\\Netlane\\app-binding.txt'\n");
++    ASSERT_TRUE(with);
++    config = TrustTunnelConfig::build_config(with.table());
++    ASSERT_TRUE(config);
++    EXPECT_EQ(std::get<TrustTunnelConfig::TunListener>(config->listener).app_binding_cache,
++            "C:\\ProgramData\\Netlane\\app-binding.txt");
++}

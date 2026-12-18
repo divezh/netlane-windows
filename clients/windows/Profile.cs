@@ -166,6 +166,9 @@ namespace Netlane {
                     List<string> dnsAllowed = Netlane.LocalDomains.AllServers(LocalDomains, coexist.DnsServers).Union(coexist.DnsServers).ToList();
                     listener += "bypass_routing = \"system\"\n";
                     if (dnsAllowed.Count > 0) listener += "dns_allowed = [" + String.Join(", ", dnsAllowed.Select(Quote)) + "]\n";
+                    // Patched engine (0009): applications of vpn rules are bound to the tunnel with WFP; the paths
+                    // found for rules by name are remembered here and bound as soon as the next session starts.
+                    listener += "app_binding_cache = " + Quote(AppBindingCache) + "\n";
                 }
             } else listener = "[listener.socks]\naddress = \"127.0.0.1:" + socksPort + "\"\n";
             Routing routing = SessionRouting(routes);
@@ -195,6 +198,7 @@ namespace Netlane {
             return routing;
         }
         static string Quote(string value) { return Json.Serialize(value); }
+        internal static string AppBindingCache { get { return Path.Combine(ProfileStore.DataDirectory, "app-binding.txt"); } }
         // The stored form: session routes are not part of it.
         public string Serialize() {
             Validate();
