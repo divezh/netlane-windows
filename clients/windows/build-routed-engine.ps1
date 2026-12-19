@@ -33,7 +33,7 @@ if ($taskPending.Count -eq 0) {
 # the first stderr line of a native command whenever output is redirected (a log, Tee-Object).
 $ErrorActionPreference = 'Continue'
 # Include new files in upstream formatter/tidy discovery without committing the worktree.
-git -C $taskSource add -N trusttunnel/include/vpn/trusttunnel/application_routes.h trusttunnel/include/vpn/trusttunnel/session_policy.h trusttunnel/src/application_routes.cpp trusttunnel/test/test_application_routes.cpp
+git -C $taskSource add -N trusttunnel/include/vpn/trusttunnel/application_routes.h trusttunnel/include/vpn/trusttunnel/session_policy.h trusttunnel/src/application_routes.cpp trusttunnel/test/test_application_routes.cpp trusttunnel/src/app_binding_win.h trusttunnel/src/app_binding_win.cpp
 if ($LASTEXITCODE -ne 0) { throw 'Unable to register new routing sources.' }
 Push-Location $taskSource
 try {

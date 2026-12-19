@@ -3,7 +3,8 @@
 # 0004 — direct traffic by the system routes and DNS of other VPNs, 0006 — [[via]] targets: destinations and
 # applications handed to local SOCKS5 proxies of other engines, for the panel's routes through other servers;
 # 0007 — bypass routing by the system routes also before the tunnel is up, beside L2TP;
-# 0008 — TCP to blocked IPv6 is reset, so programs go on to IPv4 at once).
+# 0008 — TCP to blocked IPv6 is reset, so programs go on to IPv4 at once;
+# 0009 — applications of vpn rules bound to the tunnel with WFP, so their UDP cannot leave past it).
 # Runs in a Visual Studio developer shell (x64). Output: research/windows-client/cmake-build-msvc-relwithdebinfo/
 # trusttunnel/trusttunnel_client.exe — the path build.ps1 takes the routed engine from.
 # Build and tests use the same upstream Makefile/presets as local builds.
@@ -21,7 +22,7 @@ foreach ($patch in (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'upstrea
     git -C $source apply $patch.FullName; Check "patch $($patch.Name)"
     Write-Output "Applied $($patch.Name)"
 }
-git -C $source add -N trusttunnel/include/vpn/trusttunnel/application_routes.h trusttunnel/include/vpn/trusttunnel/session_policy.h trusttunnel/src/application_routes.cpp trusttunnel/test/test_application_routes.cpp
+git -C $source add -N trusttunnel/include/vpn/trusttunnel/application_routes.h trusttunnel/include/vpn/trusttunnel/session_policy.h trusttunnel/src/application_routes.cpp trusttunnel/test/test_application_routes.cpp trusttunnel/src/app_binding_win.h trusttunnel/src/app_binding_win.cpp
 Check 'register routing sources for lint'
 
 Push-Location $source
