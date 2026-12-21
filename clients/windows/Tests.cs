@@ -728,6 +728,41 @@ namespace Netlane {
             Check(FakeDns.ParseAnswer("{\"Status\":3}").Count == 0 && FakeDns.ParseAnswer("").Count == 0 && FakeDns.ParseAnswer("{\"Answer\":[{\"type\":1,\"data\":\"not-an-ip\"}]}").Count == 0, "No answer, empty or bad data gives nothing.");
         }
 
+        static void FakeDnsLookupTests() {
+            string[] resolvers = { "https://a/?n=", "https://b/?n=" };
+            List<IPAddress> answer = new List<IPAddress> { IPAddress.Parse("5.23.53.99") };
+            Stopwatch clock = Stopwatch.StartNew();
+            Check(FakeDns.First("x", resolvers, (r, h) => { if (r.StartsWith("https://a")) { System.Threading.Thread.Sleep(3000); return new List<IPAddress>(); } return answer; }, 5000, null).Count == 1 && clock.ElapsedMilliseconds < 1500, "A blocked resolver does not delay the one that answers.");
+            clock.Restart();
+            Check(FakeDns.First("x", resolvers, (r, h) => { System.Threading.Thread.Sleep(3000); return answer; }, 400, null).Count == 0 && clock.ElapsedMilliseconds < 1500, "The whole lookup has one limit.");
+            clock.Restart();
+            Check(FakeDns.First("x", resolvers, (r, h) => { System.Threading.Thread.Sleep(3000); return answer; }, 5000, () => clock.ElapsedMilliseconds > 200).Count == 0 && clock.ElapsedMilliseconds < 1500, "A stop request ends the lookup.");
+            clock.Restart();
+            Check(FakeDns.First("x", resolvers, (r, h) => { throw new WebException("refused"); }, 5000, null).Count == 0 && clock.ElapsedMilliseconds < 1500, "When every resolver fails, nobody waits for the limit.");
+            int asked = 0;
+            Func<string, List<IPAddress>> session = FakeDns.ForSession(h => { asked++; return new List<IPAddress>(); });
+            Check(session("a").Count == 0 && session("b").Count == 0 && asked == 1, "A blocked DNS-over-HTTPS is tried once per session.");
+        }
+
+        static void LogRotationTests() {
+            string folder = Path.Combine(Path.GetTempPath(), "netlane-log-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try {
+                string log = Path.Combine(folder, "engine.log");
+                EngineLog.Rotate(log, 10);
+                Check(EngineLog.Tail(log, 100) == "", "No log yet: nothing to rotate or show.");
+                File.WriteAllText(log, "old\n"); EngineLog.Rotate(log, 10);
+                Check(File.Exists(log) && !File.Exists(log + ".1"), "A short log stays.");
+                File.WriteAllText(log, "first session\nits error\n"); EngineLog.Rotate(log, 10);
+                Check(!File.Exists(log) && File.ReadAllText(log + ".1").Contains("its error"), "A full log is kept as engine.log.1.");
+                File.WriteAllText(log, "second session\n");
+                Check(EngineLog.Tail(log, 1000) == "first session\nits error\nsecond session\n", "The copied log goes on into the previous file.");
+                Check(EngineLog.Tail(log, 20) == "second session\n", "A cut log starts at a whole line.");
+                EngineLog.Rotate(log, 10);
+                Check(File.ReadAllText(log + ".1") == "second session\n", "Only one previous log is kept.");
+            } finally { Directory.Delete(folder, true); }
+        }
+
         static void HintTests() {
             Check(Hints.Classify("Сервер подписки не ответил за 15 секунд.", false, false) == FailureKind.Subscription, "A silent subscription server is a network problem, not a transport one.");
             Check(Hints.Classify("Сервер подписки недоступен: Unable to connect", false, false) == FailureKind.Subscription, "An unreachable subscription server is a network problem.");
@@ -1430,6 +1465,8 @@ namespace Netlane {
                 AutostartTests();
                 FlagTests();
                 FakeDnsTests();
+                FakeDnsLookupTests();
+                LogRotationTests();
                 HintTests();
                 Check(!Worker.IsEngineFailure("03.11.2026 15:35:28.700781 INFO  [4432] DNS_HANDLER send_as_listener: [upstream] Failed to send UDP 127.0.0.11:1 (__vpn_dns_resolver__) -> 192.168.10.1:53: read disabled"), "Informational DNS line is not a connection failure.");
                 Check(!Worker.IsEngineFailure("03.11.2026 15:35:28.561360 WARN  [4432] OS_TUNNEL_WIN vpn_win_socket_protect: Failed to protect socket"), "Warning is not a connection failure.");

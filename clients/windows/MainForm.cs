@@ -1077,8 +1077,8 @@ namespace Netlane {
         }
         void CopyEngineLog() {
             try {
-                string text = File.ReadAllText(EngineLog.Path);
-                if (text.Length > 100000) text = text.Substring(text.Length - 100000);
+                string text = EngineLog.Tail(EngineLog.Path, 100000);
+                if (text.Length == 0) { Note("Журнал движка пуст."); return; }
                 Clipboard.SetText(text);
                 Note("Журнал движка скопирован в буфер обмена.");
             } catch (Exception error) { Note("Не удалось прочитать журнал: " + error.Message); }
