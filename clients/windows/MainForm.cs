@@ -121,6 +121,8 @@ namespace Netlane {
         bool autoFellBack;
         // The server refused the credentials in this session: no transport fallback, and the reason stays on screen.
         bool accessDenied;
+        // The worker found the endpoint's name answered with another VPN's fake IP and no real one.
+        bool fakeDns;
         // "<adapters>" or "<adapters>:killswitch" from the worker: another VPN is up beside Netlane.
         internal static string OtherVpnText(string detail) {
             bool killSwitch = detail.EndsWith(":killswitch");
@@ -1468,7 +1470,7 @@ namespace Netlane {
             if (session.Routing.Applications.Count > 0 && !EngineSpec.SupportsApplications) { Error("Эта сборка не поддерживает правила приложений. Используйте полный комплект Netlane Connect."); return; }
             CaptureAttempt(session);
             string startedServer = state.SelectedServerId, startedSet = state.SelectedRuleSet.Id;
-            busy = true; failed = false; accessDenied = false; reconnectAttempts = 0; retrySeconds = 0; ApplyView(ConnectionView.Connecting, null, state.ProxyMode ? "Запускаю прокси SOCKS5…" : "Подтвердите запрос Windows на запуск VPN."); ControlsEnabled();
+            busy = true; failed = false; accessDenied = false; fakeDns = false; reconnectAttempts = 0; retrySeconds = 0; ApplyView(ConnectionView.Connecting, null, state.ProxyMode ? "Запускаю прокси SOCKS5…" : "Подтвердите запрос Windows на запуск VPN."); ControlsEnabled();
             try { sessionProxyPort = state.SessionSocksPort; await connection.StartAsync(session, sessionProxyPort == 0, sessionProxyPort); if (view == ConnectionView.Connecting) Note("Ожидаем подтверждения от VPN-сервера…"); }
             catch (System.ComponentModel.Win32Exception error) { Error(error.NativeErrorCode == 1223 ? "Запрос прав администратора отменён. VPN не включён." : "Не удалось запустить VPN. Распакуйте приложение заново."); }
             catch (Exception error) { EngineLog.Write("connect failed: " + error); Error("Не удалось запустить движок: " + error.Message); }
@@ -1487,13 +1489,14 @@ namespace Netlane {
                 else if (engineState.StartsWith("ROUTE_CONNECTED:")) { int index; if (Int32.TryParse(engineState.Substring(16), out index)) RouteUp(index); }
                 else if (engineState == "IPV6_APPEARED") { if (connection.Active && !busy) { reapplyPending = true; reapplyLabel = "сеть с IPv6"; SwitchTo(null, null); } }
                 else if (engineState.StartsWith("OTHER_VPN:")) { string other = engineState.Substring(10); if (other != lastOtherVpn) trayMenu.Notify(Program.ProductName, OtherVpnText(other)); lastOtherVpn = other; RefreshState(); }
+                else if (engineState == "FAKE_DNS") fakeDns = true;
                 else if (engineState == "ACCESS_DENIED") { RecordAttempt("сервер отклонил доступ"); accessDenied = true; Error(AccessDeniedText); tray.Text = Program.ProductName + " · Доступ закрыт"; }
                 else if (engineState == "KILL_SWITCH_ACTIVE") { failed = true; timer.Stop(); ApplyView(ConnectionView.KillSwitch, null, accessDenied ? "Доступ закрыт сервером. Нажмите «Отключиться», чтобы вернуть интернет." : "Нажмите «Отключиться», чтобы снять блокировку интернета."); tray.Text = Program.ProductName + " · Kill Switch"; trayMenu.Notify(Program.ProductName, accessDenied ? "Доступ закрыт сервером. Интернет заблокирован Kill Switch." : "Интернет заблокирован: Kill Switch удерживает защиту"); }
                 else if ((engineState == "CONNECTION_ERROR" || engineState == "WORKER_ERROR") && accessDenied) { }
-                else if ((engineState == "CONNECTION_ERROR" || engineState == "WORKER_ERROR") && StartFallback()) { }
+                else if ((engineState == "CONNECTION_ERROR" || engineState == "WORKER_ERROR") && !fakeDns && StartFallback()) { }
                 else if (engineState == "CONNECTION_ERROR" || engineState == "WORKER_ERROR" || engineState == "ADMIN_REQUIRED") {
                     RecordAttempt(engineState == "ADMIN_REQUIRED" ? "нужны права администратора" : engineState == "WORKER_ERROR" ? "ошибка движка" : "соединение не установлено");
-                    Error(engineState == "ADMIN_REQUIRED" ? "Для запуска VPN нужны права администратора." : AttemptPath + " — " + (engineState == "WORKER_ERROR" ? "ошибка запуска движка." : "соединение не установлено."));
+                    Error(engineState == "ADMIN_REQUIRED" ? "Для запуска VPN нужны права администратора." : engineState == "CONNECTION_ERROR" && fakeDns ? Hints.FakeDnsText : AttemptPath + " — " + (engineState == "WORKER_ERROR" ? "ошибка запуска движка." : "соединение не установлено."));
                 }
                 else if (engineState == "STOP_FAILED") Error("VPN не подтвердил остановку. Дождитесь завершения, прежде чем выходить.");
                 else if (engineState == "STOPPED") { if (!switching) { DropOrphans(); RememberSession(); CheckIp(2000); } timer.Stop(); connectedAt = DateTime.MinValue; traffic = null; tunnelCheck++; tunnelWarning = null; retrySeconds = 0; reconnectAttempts = 0; if (!failed && !switching) ApplyView(Selected == null ? ConnectionView.NoProfile : ConnectionView.Idle, null, "VPN остановлен."); if (!switching) tray.Text = Program.ProductName + " · Не подключено"; }
@@ -1516,6 +1519,9 @@ namespace Netlane {
             failed = true; timer.Stop(); tunnelCheck++; tunnelWarning = null;
             ApplyView(ConnectionView.Error, null, null);
             errorDetail.Text = message;
+            FailureKind kind = Hints.Classify(message, accessDenied, fakeDns);
+            tryCard.Rows = Hints.For(kind);
+            transportButton.Visible = Hints.OffersTransport(kind);
             logPreview.Lines = EngineTail();
             tips.SetToolTip(errorDetail, message);
             tips.SetToolTip(logPreview, message);

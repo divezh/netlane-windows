@@ -705,6 +705,41 @@ namespace Netlane {
                 Check(SettingsForm.DropKind(file) == "rules" && SettingsForm.DropKind(@"C:\x\p.TOML") == "server" && SettingsForm.DropKind(@"C:\x\a.wttrules") == "rules" && SettingsForm.DropKind("a.exe") == null, "Drop kinds by extension.");
             }
         }
+        static void FakeDnsTests() {
+            Check(FakeDns.IsFake(IPAddress.Parse("198.18.2.113")) && FakeDns.IsFake(IPAddress.Parse("198.19.255.254")), "198.18.0.0/15 is a fake-IP range.");
+            Check(!FakeDns.IsFake(IPAddress.Parse("198.17.0.1")) && !FakeDns.IsFake(IPAddress.Parse("198.20.0.1")) && !FakeDns.IsFake(IPAddress.Parse("5.23.53.99")) && !FakeDns.IsFake(IPAddress.IPv6Loopback), "Addresses outside 198.18.0.0/15 are real.");
+            Func<string, List<IPAddress>> fake = h => new List<IPAddress> { IPAddress.Parse("198.18.2.113") };
+            Func<string, List<IPAddress>> real = h => new List<IPAddress> { IPAddress.Parse("5.23.53.99") };
+            Func<string, List<IPAddress>> none = h => new List<IPAddress>();
+            Profile p = new Profile { Hostname = "trust.example.net", Address = "trust.example.net:443" };
+            Check(FakeDns.Pin(p, fake, real) == PinOutcome.Pinned && p.Address == "5.23.53.99:443" && p.Hostname == "trust.example.net", "A fake answer is replaced by the DoH address; the TLS name stays.");
+            p = new Profile { Address = "trust.example.net:443" };
+            Check(FakeDns.Pin(p, real, h => { throw new Exception("DoH must not be asked"); }) == PinOutcome.None && p.Address == "trust.example.net:443", "A real system answer is kept and DoH is not asked.");
+            p = new Profile { Address = "trust.example.net:443" };
+            Check(FakeDns.Pin(p, none, real) == PinOutcome.None && p.Address == "trust.example.net:443", "No system answer is left to the engine.");
+            p = new Profile { Address = "trust.example.net:443" };
+            Check(FakeDns.Pin(p, fake, fake) == PinOutcome.Failed && p.Address == "trust.example.net:443", "DoH with only fake answers fails and leaves the address.");
+            p = new Profile { Address = "203.0.113.7:443" };
+            Check(FakeDns.Pin(p, fake, real) == PinOutcome.None && p.Address == "203.0.113.7:443", "An IP address needs no lookup.");
+            p = new Profile { Address = "trust.example.net" };
+            Check(FakeDns.Pin(p, fake, real) == PinOutcome.Pinned && p.Address == "5.23.53.99", "An address without a port gets none.");
+            List<IPAddress> parsed = FakeDns.ParseAnswer("{\"Status\":0,\"Answer\":[{\"name\":\"trust.example.net\",\"type\":5,\"TTL\":300,\"data\":\"edge.example.net.\"},{\"name\":\"edge.example.net\",\"type\":1,\"TTL\":300,\"data\":\"5.23.53.99\"},{\"name\":\"edge.example.net\",\"type\":1,\"TTL\":300,\"data\":\"5.23.53.99\"}]}");
+            Check(parsed.Count == 1 && parsed[0].ToString() == "5.23.53.99", "DoH JSON yields its A records once, CNAMEs skipped.");
+            Check(FakeDns.ParseAnswer("{\"Status\":3}").Count == 0 && FakeDns.ParseAnswer("").Count == 0 && FakeDns.ParseAnswer("{\"Answer\":[{\"type\":1,\"data\":\"not-an-ip\"}]}").Count == 0, "No answer, empty or bad data gives nothing.");
+        }
+
+        static void HintTests() {
+            Check(Hints.Classify("Сервер подписки не ответил за 15 секунд.", false, false) == FailureKind.Subscription, "A silent subscription server is a network problem, not a transport one.");
+            Check(Hints.Classify("Сервер подписки недоступен: Unable to connect", false, false) == FailureKind.Subscription, "An unreachable subscription server is a network problem.");
+            Check(Hints.Classify("Подписка не найдена: ссылку перевыпустили в панели или она неверна.", false, false) == FailureKind.Other, "A missing subscription is not a network problem.");
+            Check(Hints.Classify("HTTP/2 — соединение не установлено.", false, false) == FailureKind.Connection, "A tunnel that did not come up offers the transport.");
+            Check(Hints.Classify("HTTP/2 — соединение не установлено.", true, false) == FailureKind.AccessDenied, "A refused user is about access.");
+            Check(Hints.Classify(Hints.FakeDnsText, false, true) == FailureKind.FakeDns, "Fake DNS wins over the rest.");
+            Check(Hints.OffersTransport(FailureKind.Connection) && !Hints.OffersTransport(FailureKind.Subscription) && !Hints.OffersTransport(FailureKind.FakeDns), "Only a failed tunnel offers the transport.");
+            foreach (FailureKind kind in Enum.GetValues(typeof(FailureKind))) Check(Hints.For(kind).Length == 3 && Hints.For(kind).All(r => r.Length <= 40), "Every kind has three short checks: " + kind);
+            Check(!Hints.For(FailureKind.Subscription).Any(r => r.Contains("HTTP/3")), "A subscription error does not suggest a transport.");
+        }
+
         static void FlagTests() {
             Image nl = Flags.For("NL", 15), big = Flags.For("nl", 30);
             Check(nl != null && nl.Width == 20 && nl.Height == 20 && big != null && big.Width == 40 && big.Height == 40, "Twemoji flag images 20×20 up to 18 px, 40×40 above.");
@@ -1394,6 +1429,8 @@ namespace Netlane {
                 TrayTests();
                 AutostartTests();
                 FlagTests();
+                FakeDnsTests();
+                HintTests();
                 Check(!Worker.IsEngineFailure("03.11.2026 15:35:28.700781 INFO  [4432] DNS_HANDLER send_as_listener: [upstream] Failed to send UDP 127.0.0.11:1 (__vpn_dns_resolver__) -> 192.168.10.1:53: read disabled"), "Informational DNS line is not a connection failure.");
                 Check(!Worker.IsEngineFailure("03.11.2026 15:35:28.561360 WARN  [4432] OS_TUNNEL_WIN vpn_win_socket_protect: Failed to protect socket"), "Warning is not a connection failure.");
                 Check(Worker.IsEngineFailure("03.11.2026 15:35:28.561360 ERROR [4432] VPNCORE connect: Failed to connect to endpoint"), "Engine ERROR line is a failure.");

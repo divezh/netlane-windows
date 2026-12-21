@@ -256,6 +256,9 @@ namespace Netlane {
                         bool debug = EngineLog.Debug;
                         if (debug) EngineLog.Write("worker: engine-debug is present, the engines log at debug level");
                         SessionRoutes routes = request.Profile.Routes ?? new SessionRoutes();
+                        // Another VPN in fake-IP mode answers the endpoint's name with 198.18.x.x: dial the real IP.
+                        if (FakeDns.Pin(request.Profile, RouteException.Resolve, FakeDns.OverHttps) == PinOutcome.Failed) send("FAKE_DNS");
+                        foreach (ViaRoute fakeVia in routes.Via) FakeDns.Pin(fakeVia.Server, RouteException.Resolve, FakeDns.OverHttps);
                         List<string> viaEndpoints = new List<string>();
                         for (int i = 0; i < routes.Via.Count; i++) {
                             ViaRoute via = routes.Via[i];
