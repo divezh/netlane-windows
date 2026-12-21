@@ -404,7 +404,8 @@ namespace Netlane {
 
     // «Что попробовать» under an error: three short checks, not a wall of text.
     internal sealed class TryCard : Control {
-        static readonly string[] Rows = { "Проверить срок и квоту подписки", "Сменить транспорт на HTTP/3", "Проверить доступ в сеть" };
+        string[] rows = Hints.For(FailureKind.Connection);
+        internal string[] Rows { get { return rows; } set { rows = value ?? new string[0]; Invalidate(); } }
         internal TryCard() {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Theme.Ground;
