@@ -31,6 +31,11 @@ namespace Netlane {
                 resolved = await resolving;
             } catch { return Failure("Не удалось определить адрес сервера."); }
             if (resolved.Length == 0) return Failure("У сервера нет доступного IP-адреса.");
+            // Another VPN in fake-IP mode: its made-up address answers at once and says nothing about the server.
+            if (resolved.All(FakeDns.IsFake)) {
+                resolved = (await Task.Run(() => FakeDns.OverHttps(address.DnsSafeHost))).Where(ip => !FakeDns.IsFake(ip)).ToArray();
+                if (resolved.Length == 0) return Failure("Другой VPN или прокси подменяет адрес сервера (fake-IP 198.18.x.x), настоящий узнать не удалось.");
+            }
             IPAddress target = resolved.FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork) ?? resolved[0];
             long[] samples = new long[3]; int count = 0;
             for (int i = 0; i < 3; i++) {

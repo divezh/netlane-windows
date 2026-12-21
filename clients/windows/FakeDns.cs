@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Netlane {
     // Clash/mihomo, sing-box, v2rayN, Hiddify and similar clients in fake-IP mode answer every DNS
@@ -74,24 +75,53 @@ namespace Netlane {
             return result;
         }
 
-        // The first resolver that answers wins; each gets 5 seconds.
-        internal static List<IPAddress> OverHttps(string host) {
-            Tls.Enable();
-            foreach (string resolver in Resolvers) {
-                try {
-                    HttpWebRequest request = (HttpWebRequest)WebRequest.Create(resolver + Uri.EscapeDataString(host));
-                    request.Accept = "application/dns-json"; request.Timeout = 5000; request.ReadWriteTimeout = 5000;
-                    request.UserAgent = "Netlane/" + Program.Version;
-                    using (WebResponse response = request.GetResponse())
-                    using (System.IO.StreamReader reader = new System.IO.StreamReader(response.GetResponseStream())) {
-                        List<IPAddress> found = ParseAnswer(reader.ReadToEnd());
-                        if (found.Count > 0) return found;
-                    }
-                } catch (Exception error) {
-                    EngineLog.Write("dns: " + resolver.Substring(0, resolver.IndexOf('?')) + " failed: " + error.Message);
-                }
+        internal const int LookupLimit = 5000;
+
+        // All resolvers are asked at once and the first address wins. The whole lookup ends within
+        // LookupLimit, whatever they do, or as soon as «cancelled» says so (the user pressed «Отключить»).
+        internal static List<IPAddress> OverHttps(string host, Func<bool> cancelled = null) { return First(host, Resolvers, Ask, LookupLimit, cancelled); }
+
+        internal static List<IPAddress> First(string host, string[] resolvers, Func<string, string, List<IPAddress>> ask, int limit, Func<bool> cancelled) {
+            object gate = new object();
+            List<IPAddress> winner = null;
+            int left = resolvers.Length;
+            foreach (string item in resolvers) {
+                string resolver = item;
+                // Threads of their own: a blocked network must not hold the pool the engine's output needs.
+                Thread thread = new Thread((ThreadStart)delegate {
+                    List<IPAddress> found = null;
+                    try { found = ask(resolver, host); }
+                    catch (Exception error) { EngineLog.Write("dns: " + resolver.Substring(0, resolver.IndexOf('?')) + " failed: " + error.Message); }
+                    lock (gate) { left--; if (winner == null && found != null && found.Count > 0) winner = found; Monitor.PulseAll(gate); }
+                }) { IsBackground = true };
+                thread.Start();
             }
-            return new List<IPAddress>();
+            System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+            lock (gate) {
+                while (winner == null && left > 0 && clock.ElapsedMilliseconds < limit && (cancelled == null || !cancelled())) Monitor.Wait(gate, 100);
+                return winner ?? new List<IPAddress>();
+            }
+        }
+
+        static List<IPAddress> Ask(string resolver, string host) {
+            Tls.Enable();
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(resolver + Uri.EscapeDataString(host));
+            request.Accept = "application/dns-json"; request.Timeout = LookupLimit; request.ReadWriteTimeout = LookupLimit;
+            request.UserAgent = "Netlane/" + Program.Version;
+            using (WebResponse response = request.GetResponse())
+            using (System.IO.StreamReader reader = new System.IO.StreamReader(response.GetResponseStream())) return ParseAnswer(reader.ReadToEnd());
+        }
+
+        // The lookups of one session: when DNS-over-HTTPS gives nothing for one server it is blocked, and
+        // the session's other servers do not wait for it again.
+        internal static Func<string, List<IPAddress>> ForSession(Func<string, List<IPAddress>> lookup) {
+            bool blocked = false;
+            return delegate(string host) {
+                if (blocked) return new List<IPAddress>();
+                List<IPAddress> found = lookup(host);
+                blocked = found.Count == 0;
+                return found;
+            };
         }
     }
 }

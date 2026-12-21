@@ -97,10 +97,35 @@ namespace Netlane {
             lock (Gate) {
                 try {
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path));
-                    if (File.Exists(Path) && new FileInfo(Path).Length > 262144) File.Delete(Path);
+                    Rotate(Path, RotateAt);
                     File.AppendAllText(Path, "=== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + header + "\n");
                 } catch (IOException) {} catch (UnauthorizedAccessException) {}
             }
+        }
+        internal const int RotateAt = 262144;
+        // A full log becomes engine.log.1 (one is kept) instead of vanishing: the previous sessions are what
+        // explains the failure being looked at. When it cannot be moved now, the next session tries again.
+        internal static void Rotate(string path, long limit) {
+            try {
+                if (!File.Exists(path) || new FileInfo(path).Length <= limit) return;
+                string previous = path + ".1";
+                if (File.Exists(previous)) File.Delete(previous);
+                File.Move(path, previous);
+            } catch (IOException) {} catch (UnauthorizedAccessException) {}
+        }
+        // The last characters of the log, whole lines only, continued into engine.log.1 when the current file is short.
+        internal static string Tail(string path, int limit) {
+            string text = ReadShared(path);
+            if (text.Length < limit && File.Exists(path + ".1")) text = ReadShared(path + ".1") + text;
+            if (text.Length <= limit) return text;
+            text = text.Substring(text.Length - limit);
+            int line = text.IndexOf('\n');
+            return line < 0 ? text : text.Substring(line + 1);
+        }
+        static string ReadShared(string path) {
+            if (!File.Exists(path)) return "";
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader reader = new StreamReader(stream)) return reader.ReadToEnd();
         }
         // The app and the elevated worker append to the same file: a write that meets the other one's
         // open handle is retried briefly instead of being lost (the reason of a failure went missing so).
@@ -257,8 +282,14 @@ namespace Netlane {
                         if (debug) EngineLog.Write("worker: engine-debug is present, the engines log at debug level");
                         SessionRoutes routes = request.Profile.Routes ?? new SessionRoutes();
                         // Another VPN in fake-IP mode answers the endpoint's name with 198.18.x.x: dial the real IP.
-                        if (FakeDns.Pin(request.Profile, RouteException.Resolve, FakeDns.OverHttps) == PinOutcome.Failed) send("FAKE_DNS");
-                        foreach (ViaRoute fakeVia in routes.Via) FakeDns.Pin(fakeVia.Server, RouteException.Resolve, FakeDns.OverHttps);
+                        // The lookup may take seconds, so «Отключить» is listened to from here on.
+                        Task<string> command = input.ReadLineAsync();
+                        Func<bool> cancelled = delegate { try { return command.IsCompleted || parent.HasExited; } catch (Exception) { return true; } };
+                        Func<string, List<IPAddress>> doh = FakeDns.ForSession(host => FakeDns.OverHttps(host, cancelled));
+                        PinOutcome pinned = FakeDns.Pin(request.Profile, RouteException.Resolve, doh);
+                        foreach (ViaRoute fakeVia in routes.Via) if (!cancelled()) FakeDns.Pin(fakeVia.Server, RouteException.Resolve, doh);
+                        if (cancelled()) { EngineLog.Write("worker: stopped before the engine started"); send("STOPPED"); return 0; }
+                        if (pinned == PinOutcome.Failed) send("FAKE_DNS");
                         List<string> viaEndpoints = new List<string>();
                         for (int i = 0; i < routes.Via.Count; i++) {
                             ViaRoute via = routes.Via[i];
@@ -334,7 +365,6 @@ namespace Netlane {
                         Native.SetConsoleCtrlHandler(IntPtr.Zero, true);
                         engine.BeginOutputReadLine(); engine.BeginErrorReadLine();
                         send("STARTED");
-                        Task<string> command = input.ReadLineAsync();
                         bool stopping = false, warned = false;
                         DateTime stopAt = DateTime.MaxValue;
                         while (!engine.WaitForExit(100)) {
