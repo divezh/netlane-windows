@@ -12,8 +12,11 @@ namespace Netlane {
         readonly Panel track = new Panel { Dock = DockStyle.Fill, Height = 6, BackColor = Theme.Line };
         readonly Panel fill = new Panel { BackColor = Theme.Accent, Width = 0, Height = 6, Dock = DockStyle.Left };
 
-        internal UpdateDialog(UpdateManifest update) {
+        // ready: the archive is here and checked, only the restart is left.
+        internal UpdateDialog(UpdateManifest update, bool ready, bool vpnActive) {
             this.update = update;
+            if (ready) install.Text = "Перезапустить сейчас";
+            if (vpnActive) status.Text = "VPN отключится на время перезапуска.";
             Text = "Обновление Netlane";
             BackColor = Theme.Ground; ForeColor = Theme.Ink; Font = Theme.Font(Theme.BodySize);
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
@@ -26,7 +29,7 @@ namespace Netlane {
             foreach (int height in new int[] { 34, 76, 22, 10, 44 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            Label title = new Label { Text = "Доступна версия " + update.Version, Dock = DockStyle.Fill, Font = Theme.Font(15f, true), ForeColor = Theme.Ink, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+            Label title = new Label { Text = (ready ? "Готова версия " : "Доступна версия ") + update.Version, Dock = DockStyle.Fill, Font = Theme.Font(15f, true), ForeColor = Theme.Ink, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
             Label notes = new Label {
                 Text = String.IsNullOrEmpty(update.Notes) ? "Рекомендуем обновиться: исправления и новые функции." : update.Notes,
                 Dock = DockStyle.Fill, Font = Theme.Font(Theme.BodySize), ForeColor = Theme.Muted,
@@ -57,9 +60,10 @@ namespace Netlane {
                 fill.Width = Math.Max(0, track.ClientSize.Width * percent / 100);
             });
             try {
-                string unpacked = await Updater.DownloadAndUnpackAsync(update, progress);
+                await Updater.DownloadAsync(update, progress);
                 status.Text = "Устанавливаем и перезапускаем…";
-                Updater.LaunchInstaller(unpacked, update.Version);
+                string unpacked = await System.Threading.Tasks.Task.Run(() => Updater.Unpack(update.Version));
+                Updater.LaunchInstaller(unpacked, false);
                 DialogResult = DialogResult.OK;
                 Close();
             } catch (Exception error) {

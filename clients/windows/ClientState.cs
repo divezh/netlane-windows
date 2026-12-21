@@ -120,8 +120,10 @@ namespace Netlane {
         public long LastSessionDown { get; set; }
         public long LastSessionUp { get; set; }
         public string LastSessionServer { get; set; }
-        // The version the user chose to postpone; the startup dialog stays quiet until the next one.
-        public string SkippedUpdateVersion { get; set; }
+        // Off by default: a new version installs itself (UpdatePolicy) unless the user turns it off.
+        public bool ManualUpdates { get; set; }
+        // The version that ran last, to say once that Netlane was updated.
+        public string LastVersion { get; set; }
         public event Action Changed;
 
         public static ClientState CreateEmpty() {
@@ -152,8 +154,8 @@ namespace Netlane {
 
         public void Validate() {
             if (Version != CurrentVersion) throw new FormatException("Неизвестный формат настроек.");
-            System.Version skipped;
-            if (SkippedUpdateVersion != null && (SkippedUpdateVersion.Length > 32 || !System.Version.TryParse(SkippedUpdateVersion, out skipped))) SkippedUpdateVersion = null;
+            System.Version last;
+            if (LastVersion != null && (LastVersion.Length > 32 || !System.Version.TryParse(LastVersion, out last))) LastVersion = null;
             DroppedDns = new List<string>();
             DnsServers = DnsSettings.Sanitize(DnsServers, DroppedDns);
             if (!ValidProxyPort(ProxyPort)) { ProxyPort = DefaultProxyPort; ProxyMode = false; }

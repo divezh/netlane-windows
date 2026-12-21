@@ -638,7 +638,8 @@ namespace Netlane {
                     Tuple.Create("Anti-DPI", (Func<bool>)(() => host.Value.AntiDpi)),
                     Tuple.Create("Запускать вместе с Windows", (Func<bool>)(() => host.Value.StartWithWindows)),
                     Tuple.Create("Подключаться к последнему серверу при запуске", (Func<bool>)(() => host.Value.AutoConnect)),
-                    Tuple.Create("Закрытие окна сворачивает в трей", (Func<bool>)(() => host.Value.CloseToTray)) };
+                    Tuple.Create("Закрытие окна сворачивает в трей", (Func<bool>)(() => host.Value.CloseToTray)),
+                    Tuple.Create("Обновлять автоматически", (Func<bool>)(() => !host.Value.ManualUpdates)) };
                 foreach (var flag in flags) {
                     ToggleSwitch toggle = all.OfType<ToggleSwitch>().FirstOrDefault(t => t.Text == flag.Item1);
                     Check(toggle != null && toggle.Checked == flag.Item2(), "Connection page shows «" + flag.Item1 + "» from the state.");
@@ -1000,13 +1001,35 @@ namespace Netlane {
                 Updater.CopyTree(src,dst);
                 Check(File.ReadAllText(Path.Combine(dst,"Netlane.exe"))=="new"&&File.ReadAllText(Path.Combine(dst,"engine","e.exe"))=="new engine"&&File.ReadAllText(Path.Combine(dst,"keep.txt"))=="kept","An update overwrites the installed files and keeps the rest.");
                 Check(Updater.Apply(Path.Combine(upd,"missing"),-1)==2,"An update into a folder without Netlane.exe is refused.");
+                // A version that does not start gives way to the previous one; one that starts leaves no backup.
+                string backup=Path.Combine(upd,"previous");
+                Action reset=delegate{File.WriteAllText(Path.Combine(dst,"Netlane.exe"),"old");File.WriteAllText(Path.Combine(dst,"engine","e.exe"),"old engine");};
+                List<string> ran=new List<string>();reset();
+                Check(!Updater.Replace(src,dst,backup,1,watch=>{ran.Add(File.ReadAllText(Path.Combine(dst,"Netlane.exe")));return !watch;})&&String.Join(",",ran)=="new,old"&&File.ReadAllText(Path.Combine(dst,"engine","e.exe"))=="old engine","A new version that does not start is replaced by the previous one, which is started: "+String.Join(",",ran));
+                ran.Clear();reset();
+                Check(Updater.Replace(src,dst,backup,1,watch=>{ran.Add(File.ReadAllText(Path.Combine(dst,"Netlane.exe")));return true;})&&String.Join(",",ran)=="new"&&!Directory.Exists(backup)&&File.ReadAllText(Path.Combine(dst,"keep.txt"))=="kept","A new version that starts stays, the backup is removed.");
+                ran.Clear();reset();
+                using(new FileStream(Path.Combine(dst,"engine","e.exe"),FileMode.Open,FileAccess.Read,FileShare.Read))
+                    if(Type.GetType("Mono.Runtime")==null)Check(!Updater.Replace(src,dst,backup,1,watch=>{ran.Add(File.ReadAllText(Path.Combine(dst,"Netlane.exe")));return true;})&&String.Join(",",ran)=="old","A copy that fails half way (a file in use) is undone.");
             }finally{try{Directory.Delete(upd,true);}catch(Exception){}}
+            DateTime noon=new DateTime(2026,12,22,12,0,0,DateTimeKind.Utc);
+            Func<string,double,double,string,bool> may=(version,age,confirmed,attempted)=>UpdatePolicy.MayInstall(new StagedUpdate{Version=version,Published=noon.AddHours(-age),Confirmed=noon.AddHours(-confirmed)},"0.9.29",attempted,noon);
+            Check(may("0.9.30",25,1,null)&&may("0.10.0",24,24,"0.9.30"),"An update a day old and still the latest installs itself.");
+            Check(!may("0.9.30",23,1,null),"A release younger than a day waits.");
+            Check(!may("0.9.30",48,25,null),"An update that GitHub has not confirmed for a day waits: it may have been replaced.");
+            Check(!may("0.9.30",48,1,"0.9.30"),"A version that already tried to install itself does not try again.");
+            Check(!may("0.9.29",48,1,null)&&!may("0.9.28",48,1,null)&&!UpdatePolicy.MayInstall(null,"0.9.29",null,noon),"Only a newer version installs itself.");
+            StagedUpdate stagedBack=StagedUpdate.Parse(new StagedUpdate{Version="0.9.30",Published=noon,Confirmed=noon.AddHours(1)}.Format());
+            Check(stagedBack!=null&&stagedBack.Version=="0.9.30"&&stagedBack.Published==noon&&stagedBack.Confirmed==noon.AddHours(1)&&StagedUpdate.Parse("..\\x\n1\n2")==null&&StagedUpdate.Parse(null)==null,"The waiting update survives a restart; a damaged note is ignored.");
+            Check(!UpdatePolicy.MayInstall(StagedUpdate.Parse(new StagedUpdate{Version="0.9.30",Published=DateTime.MaxValue,Confirmed=noon}.Format()),"0.9.29",null,noon),"Without a publication time an update never installs itself.");
+            Check(UpdatePolicy.IsSame("0.9.30.0","0.9.30")&&!UpdatePolicy.IsSame("0.9.18.0","0.9.30")&&!UpdatePolicy.IsSame(null,"0.9.30"),"The version inside the archive is compared with the release.");
             Check(UpdateFeed.ReleaseUrl=="https://api.github.com/repos/divezh/netlane-windows/releases/latest","Updates come from the latest release of netlane-windows only.");
             Check(UpdateFeed.ReleaseNotes("Новое:\n\n- Первое `x`.\n- **Второе**.\n\nПроверка происхождения")=="Первое x. Второе.","Release notes become one short line of points.");
             string release="{\"tag_name\":\"v0.7.1\",\"draft\":false,\"prerelease\":false,\"body\":\"## длинные\\n заметки\",\"assets\":[{\"name\":\"Netlane-windows-x64.zip.sha256\",\"browser_download_url\":\"https://github.com/divezh/netlane-windows/releases/download/v0.7.1/Netlane-windows-x64.zip.sha256\",\"digest\":\"sha256:"+new string('b',64)+"\"},{\"name\":\"Netlane-windows-x64.zip\",\"browser_download_url\":\"https://github.com/divezh/netlane-windows/releases/download/v0.7.1/Netlane-windows-x64.zip\",\"digest\":\"sha256:"+new string('A',64)+"\"}]}";
             bool unsignedRefused=false;try{UpdateFeed.ParseRelease(release);}catch(FormatException){unsignedRefused=true;}
             Check(unsignedRefused,"A release without the owner's signature is not offered.");
             release=release.Replace("\"assets\":[","\"assets\":[{\"name\":\"Netlane-windows-x64.zip.sig\",\"browser_download_url\":\"https://github.com/divezh/netlane-windows/releases/download/v0.7.1/Netlane-windows-x64.zip.sig\"},");
+            Check(UpdateFeed.ParseRelease(release).Published==DateTime.MaxValue&&UpdateFeed.ParseRelease(release.Replace("\"draft\":false","\"published_at\":\"2026-12-21T20:22:00Z\",\"draft\":false")).Published==new DateTime(2026,12,21,20,22,0,DateTimeKind.Utc),"The publication time comes from the release.");
             // A message signed with the real release key (openssl dgst -sha256 -sign): the app accepts it and nothing else.
             byte[] probe=Encoding.UTF8.GetBytes("netlane signing check\n"),probeSig=Convert.FromBase64String("MEUCIEJ+pSkbXE6GxT5tJL+qDIzjdrIpgm4T1bV7pHGCHBP6AiEAkj/oowSb6uMMXTUuZM3AgVp8dxPMDN/9Ce8imW6e/cA=");
             Check(ReleaseSignature.Verify(probe,probeSig),"The owner's signature verifies.");
@@ -1126,6 +1149,22 @@ namespace Netlane {
         }
         // A server added by tt:// and a subscription already present do not block one more subscription
         // from another VPS; both keep their «main» locations apart.
+        // Real processes: the installer tells an app that came up from one that died at the start.
+        static void UpdateStartTests() {
+            if(Type.GetType("Mono.Runtime")!=null)return;
+            string folder=Path.Combine(Path.GetTempPath(),"Netlane-test-start-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try {
+                File.Copy(System.Reflection.Assembly.GetExecutingAssembly().Location,Path.Combine(folder,"Netlane.exe"));
+                Environment.SetEnvironmentVariable("NETLANE_TEST_START","ok");
+                Check(Updater.StartAndWatch(folder,true),"The installer sees the new version start, hidden in the tray.");
+                Environment.SetEnvironmentVariable("NETLANE_TEST_START","crash");
+                Check(!Updater.StartAndWatch(folder,true),"The installer sees that the new version died at the start.");
+            } finally {
+                Environment.SetEnvironmentVariable("NETLANE_TEST_START",null);
+                for(int i=0;i<20;i++)try{Directory.Delete(folder,true);break;}catch(Exception){Thread.Sleep(250);}
+            }
+        }
         static void SecondSubscriptionTests() {
             string first="https://first.example.com/abcdefghijklmnopqrstuvwxyz/sub/one", other="https://other-vps.example.net/zyxwvutsrqponmlkjihgfedcba/sub/two";
             using(MainForm form=new MainForm(true)) {
@@ -1323,6 +1362,9 @@ namespace Netlane {
         // WinForms drag and drop (AllowDrop) needs a single-threaded apartment, as in the app.
         [STAThread]
         static int Main(string[] args) {
+            // UpdateStartTests starts a copy of this file as the «installed app».
+            string play=Environment.GetEnvironmentVariable("NETLANE_TEST_START");
+            if (play!=null) { if(play=="ok"&&args.Length==1&&args[0]=="--tray"){Updater.MarkStarted();Thread.Sleep(1500);return 0;} return 7; }
             if (args.Length==3 && args[0]=="--worker") return Worker.Run(args[1],Int32.Parse(args[2]));
             // As under Application.Run: awaits resume on this UI thread. Without this, .NET drops the WinForms
             // context when a test form is disposed and continuations run on the thread pool.
@@ -1490,6 +1532,7 @@ namespace Netlane {
                 SubscriptionUiTests();
                 HomeSubscriptionRefreshTests();
                 EntrySubscriptionRefreshTests();
+                UpdateStartTests();
                 SecondSubscriptionTests();
                 AccountTests();
                 EngineAvailabilityTests();

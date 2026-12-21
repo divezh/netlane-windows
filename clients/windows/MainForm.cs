@@ -1024,17 +1024,76 @@ namespace Netlane {
             consider(remoteUpdate);
             return best;
         }
+        // The app lives in the tray for weeks, so updates are looked for by the clock, not only at the start.
+        readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 60 * 1000 };
+        DateTime nextUpdateCheck = DateTime.MinValue, vpnSeenAt = DateTime.UtcNow;
+        bool updateBusy;
         async Task CheckUpdate() {
+            if (updateBusy) return;
+            updateBusy = true; nextUpdateCheck = DateTime.UtcNow + UpdatePolicy.RetryAfter;
             try {
                 remoteUpdate = await UpdateFeed.FetchAsync();
+                if (IsDisposed) return;
                 RefreshFooter();
                 UpdateManifest update = AvailableUpdate();
-                if (update != null && !String.IsNullOrEmpty(update.Sha256) && update.Version != state.SkippedUpdateVersion && !IsDisposed)
-                    BeginInvoke(new Action(delegate { ShowUpdateDialog(update); }));
+                StagedUpdate staged = Updater.Staged();
+                if (staged != null && (update == null || !UpdatePolicy.IsSame(staged.Version, update.Version))) Updater.DropStaged();
+                await Task.Run(() => Updater.Cleanup(update == null ? null : update.Version));
+                if (update != null && !state.ManualUpdates && !UpdatePolicy.IsSame(Updater.Attempted, update.Version) && Updater.CanReplaceItself()) {
+                    await Updater.DownloadAsync(update, null);
+                    Updater.Stage(update, DateTime.UtcNow);
+                }
+                nextUpdateCheck = DateTime.UtcNow + UpdatePolicy.CheckEvery;
+                RefreshFooter();
+            } catch (Exception error) { EngineLog.Write("updates: " + error.Message); }
+            finally { updateBusy = false; }
+        }
+        bool UpdateReady() { return !state.ManualUpdates && UpdatePolicy.MayInstall(Updater.Staged(), Program.Version, Updater.Attempted, DateTime.UtcNow); }
+        async Task UpdateTick() {
+            if (connection.Active || busy || switching) vpnSeenAt = DateTime.UtcNow;
+            if (DateTime.UtcNow >= nextUpdateCheck) await CheckUpdate();
+            await InstallStaged(false);
+        }
+        // Nobody may notice: at the start before the VPN goes on, or in the tray with the VPN off for a while.
+        bool QuietMoment(bool startup) {
+            return !IsDisposed && !exiting && !busy && !switching && !connection.Active && !updateDialogOpen && !state.ManualUpdates
+                && (startup || !Visible && DateTime.UtcNow - vpnSeenAt >= UpdatePolicy.VpnOffFor);
+        }
+        bool installing;
+        // True when the app is closing to be replaced.
+        async Task<bool> InstallStaged(bool startup) {
+            if (installing || !QuietMoment(startup) || !UpdateReady()) return false;
+            installing = true;
+            try {
+                string version = Updater.Staged().Version;
+                string unpacked = await Task.Run(() => Updater.Unpack(version));
+                if (!QuietMoment(startup)) return false;
+                Updater.MarkAttempted(version);
+                Updater.LaunchInstaller(unpacked, !Visible);
+                EngineLog.Write("updates: installing " + version + (startup ? " at the start" : " in the tray"));
+                exiting = true; tray.Visible = false; Close();
+                return true;
             } catch (Exception error) {
-                remoteUpdate = null;
                 EngineLog.Write("updates: " + error.Message);
-            }
+                Updater.DropStaged();
+                return false;
+            } finally { installing = false; }
+        }
+        // A waiting update goes in before the VPN; GitHub gets five seconds to say that a newer one replaced it.
+        async Task<bool> InstallAtStartup() {
+            if (!UpdateReady()) return false;
+            Note("Устанавливаем обновление…");
+            await Task.WhenAny(CheckUpdate(), Task.Delay(TimeSpan.FromSeconds(5)));
+            if (await InstallStaged(true)) return true;
+            if (!IsDisposed && !connection.Active && !busy) Note("");
+            return false;
+        }
+        void TellAboutUpdate() {
+            if (stateLoadFailed || state.LastVersion == Program.Version) return;
+            bool updated = UpdatePolicy.IsNewer(Program.Version, state.LastVersion);
+            state.LastVersion = Program.Version; SaveState();
+            string text = "Netlane обновлён до " + Program.Version;
+            if (updated && !trayMenu.Notify(Program.ProductName, text)) Note(text + ".");
         }
         void ShowUpdateDialog(UpdateManifest update) {
             if (update == null || updateDialogOpen) return;
@@ -1046,10 +1105,8 @@ namespace Netlane {
             }
             updateDialogOpen = true;
             try {
-                using (UpdateDialog dialog = new UpdateDialog(update)) {
+                using (UpdateDialog dialog = new UpdateDialog(update, UpdateReady(), connection.Active))
                     if (dialog.ShowDialog(this) == DialogResult.OK) { exiting = true; Close(); }
-                    else { state.SkippedUpdateVersion = update.Version; SaveState(); }
-                }
             } finally { updateDialogOpen = false; }
         }
         // The footer carries the version by default and turns into a way to the engine log when
@@ -1060,7 +1117,7 @@ namespace Netlane {
             if (!attention) {
                 UpdateManifest update = AvailableUpdate();
                 if (update != null) {
-                    footerNote.Text = "Доступна v" + update.Version;
+                    footerNote.Text = UpdateReady() ? "Обновление готово" : "Доступна v" + update.Version;
                     footerNote.ForeColor = Theme.Accent;
                     footerNote.Cursor = Cursors.Hand;
                     footerNote.Tag = update;
@@ -1419,8 +1476,12 @@ namespace Netlane {
             if (!stateLoadFailed) SyncAutostart();
             if (!previewOnly) {
                 DropOrphans();
+                Updater.MarkStarted();
+                TellAboutUpdate();
+                if (await InstallAtStartup() || IsDisposed) return;
                 await RefreshBeforeAutoConnect(true);
                 if (IsDisposed) return;
+                updateTimer.Tick += async delegate { await UpdateTick(); }; updateTimer.Start();
             }
             if (!previewOnly) { subscriptionTimer.Tick += async delegate { await RefreshWhere(Due); }; subscriptionTimer.Start(); }
             EngineLog.Write("startup: onstartup end in " + startupClock.ElapsedMilliseconds + " ms");
@@ -1428,7 +1489,7 @@ namespace Netlane {
         internal async Task RefreshBeforeAutoConnect(bool startup = false) {
             Task refresh = startup ? RefreshOnStartup() : RefreshOnEntry();
             if (!IsDisposed && !previewOnly && state.Servers.Count > 0) CheckPings();
-            if (!IsDisposed && !previewOnly) CheckUpdate();
+            if (!IsDisposed && !previewOnly && DateTime.UtcNow >= nextUpdateCheck) CheckUpdate();
             if (!IsDisposed && state.AutoConnect && Selected != null && !connection.Active) {
                 // A slow subscription must not hold the VPN for the whole feed timeout:
                 // connect with the cached profile and let ApplyFeed switch if the feed changes it.
@@ -1483,6 +1544,7 @@ namespace Netlane {
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke((Action)delegate {
                 if (IsDisposed) return;
+                vpnSeenAt = DateTime.UtcNow;
                 if (engineState == "CONNECTED") { RecordAttempt("подключено"); if (Selected != null && startedSettings != null) settingsPending = startedSettings != NetworkSettings(state.SessionProfile()); if (autoAttempt != null && Selected != null && Selected.AutoTransport) { if (autoAttempt == "http3") Selected.AutoFallbackAt = null; Selected.AutoProtocol = autoAttempt; SaveState(); } autoAttempt = null; autoGeneration++; CheckIp(2000); failed = false; accessDenied = false; tunnelWarning = null; retrySeconds = 0; ApplyView(ConnectionView.Connected, null, ""); connectedAt = DateTime.UtcNow; traffic = sessionProxyPort == 0 ? new TrafficMeter(new AdapterTraffic()) : null; if (traffic != null) traffic.Start(); UpdateSession(); timer.Start(); tray.Text = Program.ProductName + " · Подключено"; TrackTunnel(); if (announceSwitch && Selected != null) trayMenu.Notify(Program.ProductName, "Подключено: " + Selected.Name); announceSwitch = false; }
                 else if (engineState.StartsWith("RECONNECTING")) { reconnectAttempts++; if (reconnectAttempts == 1) trayMenu.Notify(Program.ProductName, "Соединение потеряно, переподключаюсь"); int pause = 5; Int32.TryParse(engineState.IndexOf(':') >= 0 ? engineState.Substring(engineState.IndexOf(':') + 1) : "", out pause); retrySeconds = pause > 0 ? pause : 5; ApplyView(ConnectionView.Reconnecting, null, "Переподключение: попытка " + reconnectAttempts + " через " + retrySeconds + " с"); timer.Start(); tray.Text = Program.ProductName + " · Переподключение"; }
                 else if (engineState.StartsWith("ROUTE_ERROR:")) { int index; if (Int32.TryParse(engineState.Substring(12), out index)) RouteDown(index); }
@@ -1587,6 +1649,6 @@ namespace Netlane {
             EngineLog.Write("restore: end in " + restoreClock.ElapsedMilliseconds + " ms");
         }
         async Task Exit() { if (busy) { Restore(); return; } if (connection.Active) { await Disconnect(); if (connection.Active) { Restore(); return; } } exiting = true; tray.Visible = false; Close(); }
-        protected override void Dispose(bool disposing) { if (disposing) { timer.Dispose(); pingNoteTimer.Dispose(); subscriptionTimer.Dispose(); tips.Dispose(); if (trayMenu != null) trayMenu.Dispose(); if (tray != null) tray.Dispose(); connection.Dispose(); appIcon.Dispose(); trayIcon.Dispose(); brandMark.Dispose(); } base.Dispose(disposing); }
+        protected override void Dispose(bool disposing) { if (disposing) { timer.Dispose(); pingNoteTimer.Dispose(); subscriptionTimer.Dispose(); updateTimer.Dispose(); tips.Dispose(); if (trayMenu != null) trayMenu.Dispose(); if (tray != null) tray.Dispose(); connection.Dispose(); appIcon.Dispose(); trayIcon.Dispose(); brandMark.Dispose(); } base.Dispose(disposing); }
     }
 }
