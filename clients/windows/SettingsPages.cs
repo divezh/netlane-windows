@@ -29,6 +29,7 @@ namespace Netlane {
             stack.Add(Toggle("Запускать вместе с Windows", "Программа стартует свёрнутой в трей после входа в Windows.", s => s.StartWithWindows, (s, v) => s.StartWithWindows = v));
             stack.Add(Toggle("Подключаться к последнему серверу при запуске", "Сразу включить VPN с выбранным сервером и набором правил.", s => s.AutoConnect, (s, v) => s.AutoConnect = v));
             stack.Add(Toggle("Закрытие окна сворачивает в трей", "Крестик прячет окно, VPN продолжает работать. Выход — в меню значка в трее.", s => s.CloseToTray, (s, v) => s.CloseToTray = v));
+            stack.Add(Toggle("Обновлять автоматически", "Новая версия ставится сама: при запуске или в трее, когда VPN выключен.", s => !s.ManualUpdates, (s, v) => s.ManualUpdates = !v));
             for (int i = stack.Count - 1; i >= 0; i--) { stack[i].Dock = DockStyle.Top; page.Controls.Add(stack[i]); }
             return page;
         }

@@ -13,6 +13,46 @@ namespace Netlane {
     // Url is the main download; Mirror, when set, is tried if the main one fails.
     internal sealed class UpdateManifest {
         internal string Version, Url, Sha256, Notes, Mirror, SignatureUrl;
+        // When the release was published; MaxValue (never old enough) when GitHub did not tell.
+        internal DateTime Published = DateTime.MaxValue;
+    }
+
+    // A verified archive on disk that waits for a quiet moment. Confirmed: when GitHub last named it the latest release.
+    internal sealed class StagedUpdate {
+        internal string Version;
+        internal DateTime Published, Confirmed;
+        internal string Format() { return Version + "\n" + Published.ToString("o") + "\n" + Confirmed.ToString("o"); }
+        internal static StagedUpdate Parse(string text) {
+            string[] lines = (text ?? "").Replace("\r", "").Split('\n');
+            Version parsed; DateTime published, confirmed;
+            if (lines.Length < 3 || !System.Version.TryParse(lines[0], out parsed) || !UpdatePolicy.TryTime(lines[1], out published) || !UpdatePolicy.TryTime(lines[2], out confirmed)) return null;
+            return new StagedUpdate { Version = parsed.ToString(), Published = published, Confirmed = confirmed };
+        }
+    }
+
+    // When an update may install itself. A release waits a day after publication: the owner sees a bad one first
+    // and publishes the next, which starts the day again. «Обновить» does not wait.
+    internal static class UpdatePolicy {
+        internal static readonly TimeSpan CheckEvery = TimeSpan.FromHours(6), RetryAfter = TimeSpan.FromMinutes(30);
+        internal static readonly TimeSpan Quarantine = TimeSpan.FromHours(24), ConfirmedFor = TimeSpan.FromHours(24), VpnOffFor = TimeSpan.FromMinutes(5);
+
+        internal static bool TryTime(string text, out DateTime time) {
+            return DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out time);
+        }
+        internal static bool IsNewer(string offered, string current) {
+            Version a, b;
+            return Version.TryParse(offered, out a) && Version.TryParse(current, out b) && a > b;
+        }
+        internal static bool IsSame(string a, string b) {
+            Version x, y;
+            return Version.TryParse(a, out x) && Version.TryParse(b, out y) && x.Major == y.Major && x.Minor == y.Minor && Math.Max(0, x.Build) == Math.Max(0, y.Build);
+        }
+        // attempted: the version that already tried to install itself on this computer. One try: a version that
+        // did not take must not restart the app again and again.
+        internal static bool MayInstall(StagedUpdate staged, string current, string attempted, DateTime now) {
+            return staged != null && IsNewer(staged.Version, current) && !IsSame(staged.Version, attempted)
+                && now - staged.Published >= Quarantine && now - staged.Confirmed <= ConfirmedFor;
+        }
     }
 
     // The owner's release key (ECDSA P-256, SHA-256). Its private half is not on GitHub: an update is
@@ -75,6 +115,18 @@ namespace Netlane {
         }
     }
 
+    // HttpWebRequest ignores Timeout in its async calls: this aborts a request that stands still.
+    internal sealed class StallGuard : IDisposable {
+        readonly System.Threading.Timer timer;
+        readonly int seconds;
+        internal StallGuard(HttpWebRequest request, int seconds) {
+            this.seconds = seconds;
+            timer = new System.Threading.Timer(delegate { try { request.Abort(); } catch (Exception) { } }, null, seconds * 1000, System.Threading.Timeout.Infinite);
+        }
+        internal void Moved() { timer.Change(seconds * 1000, System.Threading.Timeout.Infinite); }
+        public void Dispose() { timer.Dispose(); }
+    }
+
     internal static class UpdateFeed {
         // Updates come from one place: the latest published release of the public repository (drafts and
         // pre-releases are never "latest"). The archive is its asset, checked by the SHA-256 digest GitHub computes.
@@ -96,6 +148,7 @@ namespace Netlane {
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;
             request.AllowAutoRedirect = true;
+            using (new StallGuard(request, 20))
             using (HttpWebResponse response = (HttpWebResponse)await request.GetResponseAsync())
             using (Stream body = response.GetResponseStream())
             using (StreamReader reader = new StreamReader(body, Encoding.UTF8))
@@ -124,6 +177,8 @@ namespace Netlane {
             if (!IsHttps(signatureUrl)) throw new FormatException("Последний релиз не подписан владельцем.");
             UpdateManifest manifest = Validate(tag, Text(asset, "browser_download_url"), sha, ReleaseNotes(Text(root, "body")), null);
             manifest.SignatureUrl = signatureUrl;
+            DateTime published;
+            if (UpdatePolicy.TryTime(Text(root, "published_at"), out published)) manifest.Published = published;
             return manifest;
         }
 
