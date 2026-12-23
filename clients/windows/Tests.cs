@@ -770,6 +770,10 @@ namespace Netlane {
             Check(Hints.Classify("Подписка не найдена: ссылку перевыпустили в панели или она неверна.", false, false) == FailureKind.Other, "A missing subscription is not a network problem.");
             Check(Hints.Classify("HTTP/2 — соединение не установлено.", false, false) == FailureKind.Connection, "A tunnel that did not come up offers the transport.");
             Check(Hints.Classify("HTTP/2 — соединение не установлено.", true, false) == FailureKind.AccessDenied, "A refused user is about access.");
+            Check(Hints.WithSubscription(FailureKind.Connection, "Сервер подписки не ответил за 15 секунд.") == FailureKind.Unreachable, "No tunnel and no subscription: the network does not reach the servers.");
+            Check(Hints.WithSubscription(FailureKind.Connection, null) == FailureKind.Connection && Hints.WithSubscription(FailureKind.Connection, "Подписка не найдена: ссылку перевыпустили в панели или она неверна.") == FailureKind.Connection, "A subscription that answers leaves the usual advice.");
+            Check(Hints.WithSubscription(FailureKind.AccessDenied, "Сервер подписки не ответил за 15 секунд.") == FailureKind.AccessDenied, "A refused user stays about access.");
+            Check(!Hints.OffersTransport(FailureKind.Unreachable), "An unreachable server does not offer the transport.");
             Check(Hints.Classify(Hints.FakeDnsText, false, true) == FailureKind.FakeDns, "Fake DNS wins over the rest.");
             Check(Hints.OffersTransport(FailureKind.Connection) && !Hints.OffersTransport(FailureKind.Subscription) && !Hints.OffersTransport(FailureKind.FakeDns), "Only a failed tunnel offers the transport.");
             foreach (FailureKind kind in Enum.GetValues(typeof(FailureKind))) Check(Hints.For(kind).Length == 3 && Hints.For(kind).All(r => r.Length <= 40), "Every kind has three short checks: " + kind);
@@ -1301,6 +1305,16 @@ namespace Netlane {
             string ams=NodeLink("ams.example.com","alice-password-123",null), fra=NodeLink("fra.example.com","alice-password-123",null);
             FakeConnection fake = new FakeConnection { Active = true };
             FakeFetcher fetch = new FakeFetcher { Json = Feed(6,new[]{"main","Амстердам","NL",ams},new[]{"n1","Франкфурт","DE",fra}) };
+            using (MainForm f = new MainForm(true, null, ConnectionView.Idle, null, new FakeConnection())) {
+                f.Show(); Application.DoEvents(); f.FeedFetcher = fetch;
+                Check(Wait(f.AddSubscription(url)) == null, "A subscription for the advice test.");
+                f.State.SelectedServerId = f.State.Servers.First(x => x.RemoteId == "n1").Id;
+                f.ErrorForTests("HTTP/2 — соединение не установлено."); Pump(f.CheckReach());
+                Check(f.HintsForTests.SequenceEqual(Hints.For(FailureKind.Connection)), "A failed connection with a working subscription keeps the usual advice.");
+                fetch.Fail = new FormatException("Сервер подписки не ответил за 15 секунд."); Pump(f.RefreshSubscriptions(true)); Pump(f.CheckReach());
+                Check(f.HintsForTests.SequenceEqual(Hints.For(FailureKind.Unreachable)), "A failed connection with a silent subscription advises about the network.");
+                fetch.Fail = null;
+            }
             using (MainForm f = new MainForm(true, null, ConnectionView.Connected, null, fake)) {
                 f.Show(); Application.DoEvents(); f.FeedFetcher = fetch;
                 int before = f.State.Servers.Count;

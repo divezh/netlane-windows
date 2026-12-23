@@ -1582,12 +1582,28 @@ namespace Netlane {
             ApplyView(ConnectionView.Error, null, null);
             errorDetail.Text = message;
             FailureKind kind = Hints.Classify(message, accessDenied, fakeDns);
-            tryCard.Rows = Hints.For(kind);
-            transportButton.Visible = Hints.OffersTransport(kind);
+            ShowHints(kind);
+            if (kind == FailureKind.Connection && !previewOnly) CheckReach();
             logPreview.Lines = EngineTail();
             tips.SetToolTip(errorDetail, message);
             tips.SetToolTip(logPreview, message);
         }
+        void ShowHints(FailureKind kind) {
+            tryCard.Rows = Hints.For(kind);
+            transportButton.Visible = Hints.OffersTransport(kind);
+        }
+        // After a failed connection: does the subscription answer without the VPN? If not, the advice is about the network.
+        internal async Task CheckReach() {
+            Subscription sub = Selected == null ? null : state.Subscriptions.FirstOrDefault(x => x.Id == Selected.SubscriptionId);
+            if (sub == null) return;
+            string message = errorDetail.Text;
+            if (sub.PendingRefreshes > 0) await refreshRunning;
+            else if (!RecentlyTouched(sub, DateTime.UtcNow, TimeSpan.FromMinutes(1))) await RefreshSubscription(sub.Id);
+            if (IsDisposed || view != ConnectionView.Error || errorDetail.Text != message) return;
+            ShowHints(Hints.WithSubscription(FailureKind.Connection, sub.LastError));
+        }
+        internal string[] HintsForTests { get { return tryCard.Rows; } }
+        internal void ErrorForTests(string message) { Error(message); }
         static string[] EngineTail() {
             try {
                 if (!File.Exists(EngineLog.Path)) return new[] { "Журнал движка пуст." };

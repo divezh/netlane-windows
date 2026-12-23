@@ -254,7 +254,7 @@ namespace Netlane {
                         StartRequest request = new JavaScriptSerializer { MaxJsonLength = MaxRequest }.Deserialize<StartRequest>(requestLine.Result);
                         if (request == null || request.Profile == null) return 2;
                         request.Profile.Validate();
-                        EngineLog.Start("connect protocol=" + request.Profile.Protocol + " socks=" + request.SocksPort + " admin=" + Native.IsAdmin() + " engine=" + EngineSpec.Version);
+                        EngineLog.Start("connect app=" + Program.Version + " windows=" + Environment.OSVersion.Version + " protocol=" + request.Profile.Protocol + " socks=" + request.SocksPort + " admin=" + Native.IsAdmin() + " engine=" + EngineSpec.Version);
                         if (request.SocksPort == 0 && !Native.IsAdmin()) { EngineLog.Write("worker: not elevated, refusing TUN"); send("ADMIN_REQUIRED"); return 2; }
                         EngineLog.Write("worker: verifying pinned engine hashes");
                         engineFiles = EngineSpec.Hold();
